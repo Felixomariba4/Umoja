@@ -83,7 +83,7 @@ function App() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [selected, setSelected] = useState<Campaign | null>(null);
   const [filter, setFilter] = useState("All");
-  const [screen, setScreen] = useState(window.location.pathname === "/dashboard" ? "dashboard" : window.location.pathname === "/create" ? "create" : window.location.pathname === "/signin" ? "signin" : "home");
+  const [screen, setScreen] = useState(window.location.pathname === "/dashboard" ? "dashboard" : window.location.pathname === "/create" ? "create" : window.location.pathname === "/signin" ? "signin" : window.location.pathname === "/about" ? "about" : "home");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -111,9 +111,10 @@ function App() {
   }, []);
   const navigate = (to: string) => {
     window.history.pushState({}, "", to);
-    setScreen(to === "/create" ? "create" : to === "/dashboard" ? "dashboard" : to === "/signin" ? "signin" : "home");
+    const path = new URL(to, window.location.origin).pathname;
+    setScreen(path === "/create" ? "create" : path === "/dashboard" ? "dashboard" : path === "/signin" ? "signin" : path === "/about" ? "about" : "home");
     setSelected(null); setNotice(""); setError("");
-    if (to === "/") void refresh();
+    if (path === "/") void refresh();
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
   useEffect(() => {
@@ -122,7 +123,7 @@ function App() {
       if (path.startsWith("/campaign/")) {
         setScreen("campaign");
         api<{ campaign: Campaign }>(`/api/campaigns/${encodeURIComponent(path.slice("/campaign/".length))}`).then((r) => setSelected(r.campaign)).catch((e) => setError(e.message));
-      } else setScreen(path === "/create" ? "create" : path === "/dashboard" ? "dashboard" : path === "/signin" ? "signin" : "home");
+      } else setScreen(path === "/create" ? "create" : path === "/dashboard" ? "dashboard" : path === "/signin" ? "signin" : path === "/about" ? "about" : "home");
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -144,7 +145,7 @@ function App() {
     try {
       const path = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
       const response = await api<{ user: User; verification?: string }>(path, { method: "POST", body: JSON.stringify(payload) });
-      setUser(response.user); setScreen("dashboard"); window.history.pushState({}, "", "/dashboard");
+      setUser(response.user); navigate("/");
       alertMessage(response.verification || "You are signed in.");
     } catch (e) { setError(e instanceof Error ? e.message : "Sign-in failed."); }
     finally { setBusy(false); }
@@ -170,7 +171,7 @@ function App() {
     <header className="topbar">
       <a className="brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }} aria-label="Umoja home"><span className="brand-mark">u</span><span>umoja</span></a>
       <nav className="desktop-nav" aria-label="Main navigation">
-        <button className={`nav-link ${screen === "home" ? "active" : ""}`} onClick={() => navigate("/")}>{t.explore}</button>
+        <button className={`nav-link ${screen === "home" ? "active" : ""}`} onClick={() => { navigate("/#discover"); window.setTimeout(() => document.getElementById("discover")?.scrollIntoView({ behavior: "smooth" }), 0); }}>{t.explore}</button>
         {user && <button className="nav-link" onClick={() => navigate("/dashboard")}>{t.dashboard}</button>}
       </nav>
       <div className="top-actions">
@@ -244,9 +245,26 @@ function App() {
         </form>}
     </main>}
 
+    {screen === "about" && <main className="content-page about-page">
+      <div className="eyebrow">ROOTED IN COMMUNITY</div>
+      <h1>About Umoja<span className="heading-period">.</span></h1>
+      <p className="about-intro">Umoja brings people together around life's important moments. We make it easier for communities to share stories, offer support, and celebrate together.</p>
+      <section className="about-contact" aria-labelledby="contact-heading">
+        <div><div className="eyebrow">WE'RE HERE TO HELP</div><h2 id="contact-heading">Get in touch</h2><p className="muted">Have a question or want to reach our team? Contact us by email or WhatsApp.</p></div>
+        <div className="contact-options">
+          <a className="contact-option" href="mailto:omariba336@gmail.com"><span aria-hidden="true">✉</span><span><small>Email us</small><b>omariba336@gmail.com</b></span><span aria-hidden="true">↗</span></a>
+          <a className="contact-option" href="https://wa.me/254142286012" target="_blank" rel="noreferrer"><span aria-hidden="true">◉</span><span><small>WhatsApp us</small><b>0142286012</b></span><span aria-hidden="true">↗</span></a>
+        </div>
+      </section>
+    </main>}
+
     {screen === "campaign" && selected && <CampaignDetail campaign={selected} viewer={user} t={t} onBack={() => navigate("/")} onRefresh={() => void api<{ campaign: Campaign }>(`/api/campaigns/${selected.id}`).then((r) => setSelected(r.campaign)).catch(() => undefined)} onNotice={alertMessage} />}
-    <footer><a className="brand footer-brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }}><span className="brand-mark">u</span><span>umoja</span></a><span>Rooted in community. Made for everyone.</span><div><a href="#discover" onClick={(e) => { e.preventDefault(); navigate("/"); }}>Explore</a><a href="mailto:support@umoja.example">Contact</a><span>© Umoja 2026</span></div></footer>
-    <nav className="mobile-nav"><button onClick={() => navigate("/")} className={screen === "home" ? "mobile-active" : ""}><span>⌂</span>{t.explore}</button><button onClick={() => user ? navigate("/dashboard") : (setAuthMode("login"), navigate("/signin"))}><span>◉</span>{user ? t.dashboard : t.signIn}</button><button onClick={() => user ? navigate("/create") : (setAuthMode("register"), navigate("/signin"))}><span>＋</span>{t.start}</button></nav>
+    <footer><a className="brand footer-brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }}><span className="brand-mark">u</span><span>umoja</span></a><span>Rooted in community. Made for everyone.</span><div><a href="#discover" onClick={(e) => { e.preventDefault(); navigate("/#discover"); window.setTimeout(() => document.getElementById("discover")?.scrollIntoView({ behavior: "smooth" }), 0); }}>Explore</a><button className="footer-link" onClick={() => navigate("/about")}>About &amp; contact</button><span>© Umoja 2026</span></div></footer>
+    <nav className="mobile-nav" aria-label="Mobile navigation">
+      <button onClick={() => navigate("/")} className={screen === "home" && window.location.hash !== "#discover" ? "mobile-active" : ""}><span aria-hidden="true">⌂</span>Home</button>
+      <button onClick={() => { navigate("/#discover"); window.setTimeout(() => document.getElementById("discover")?.scrollIntoView({ behavior: "smooth" }), 0); }} className={screen === "home" && window.location.hash === "#discover" ? "mobile-active" : ""}><span aria-hidden="true">⌕</span>Explore</button>
+      <button onClick={() => user ? navigate("/dashboard") : (setAuthMode("login"), navigate("/signin"))} className={screen === "dashboard" || screen === "signin" ? "mobile-active" : ""}><span aria-hidden="true">◉</span>My account</button>
+    </nav>
   </div>;
 }
 
