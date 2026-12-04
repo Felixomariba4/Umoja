@@ -1,0 +1,12 @@
+{
+  "name": "Umoja",
+  "short_name": "Umoja",
+  "description": "Community celebrations and harambee fundraising",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fbf8f2",
+  "theme_color": "#fbf8f2",
+  "icons": [
+    { "src": "/icons/umoja.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
