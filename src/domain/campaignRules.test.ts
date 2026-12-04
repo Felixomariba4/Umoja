@@ -9,8 +9,10 @@ import {
 } from "./campaignRules.js";
 import {
   CAMPAIGN_CATEGORIES,
+  CATEGORY_DETAILS,
   CATEGORY_GROUPS,
   CATEGORY_LABELS,
+  getCategoryInfo,
   getCategoryLabel,
   isValidCategorySelection,
   resolveCategoryFields,
@@ -60,7 +62,11 @@ describe("campaign categories and labels", () => {
     for (const category of CAMPAIGN_CATEGORIES) {
       expect(CATEGORY_LABELS[category].en.length).toBeGreaterThan(0);
       expect(CATEGORY_LABELS[category].sw.length).toBeGreaterThan(0);
+      expect(CATEGORY_DETAILS[category].image).toMatch(/^\/categories\/[a-z]+\.svg$/);
+      expect(getCategoryInfo(category, "en").description.length).toBeGreaterThan(10);
+      expect(getCategoryInfo(category, "sw").description.length).toBeGreaterThan(10);
     }
+    expect(getCategoryInfo("All", "en").image).toBe("/categories/all.svg");
   });
 
   it("formats localized labels and prefers customCategory when category is Other", () => {

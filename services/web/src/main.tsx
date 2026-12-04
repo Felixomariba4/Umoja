@@ -1,6 +1,6 @@
 import React, { FormEvent, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { CAMPAIGN_CATEGORIES, CATEGORY_GROUPS, CategoryLocale, getCategoryLabel } from "../../../src/domain/categories.js";
+import { CAMPAIGN_CATEGORIES, CATEGORY_GROUPS, CategoryLocale, getCategoryInfo, getCategoryLabel } from "../../../src/domain/categories.js";
 import { UMOJA_RULES_VERSION, UMOJA_RULE_SECTIONS } from "../../../src/domain/rules.js";
 import "./style.css";
 
@@ -225,9 +225,14 @@ function App() {
     finally { setBusy(false); }
   };
   const submitCreate = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    event.preventDefault(); setError(""); setNotice("");
     const fd = new FormData(event.currentTarget);
     const payload: Record<string, unknown> = Object.fromEntries(fd.entries());
+    if (!payload.category) {
+      setError(t.selectCategory);
+      return;
+    }
+    setBusy(true);
     payload.targetMinor = Math.round(Number(payload.targetMinor) * 100);
     payload.access = fd.get("access") === "public" ? "public" : "unlisted";
     payload.recipientType = "beneficiary";
@@ -304,7 +309,19 @@ function App() {
         <div className="section-top">
           <div><div className="eyebrow">A REASON TO COME TOGETHER</div><h2>{t.active}<span className="heading-period">.</span></h2></div>
         </div>
-        <div className="filter-row" role="group" aria-label="Filter by cause or celebration">{filterCategories.map((category) => <button key={category} className={`filter-chip ${filter === category ? "selected" : ""}`} onClick={() => setFilter(category)}>{getCategoryLabel(category, locale)}</button>)}</div>
+        <div className="filter-row" role="group" aria-label="Filter by cause or celebration">{filterCategories.map((category) => {
+          const info = getCategoryInfo(category, locale);
+          return (
+            <button key={category} className={`filter-chip ${filter === category ? "selected" : ""}`} title={info.description} onClick={() => setFilter(category)}>
+              <img className="filter-chip-img" src={info.image} alt="" />
+              <span>{getCategoryLabel(category, locale)}</span>
+            </button>
+          );
+        })}</div>
+        <div className="filter-info-strip">
+          <img className="category-thumb" src={getCategoryInfo(filter, locale).image} alt="" />
+          <div><b>{getCategoryLabel(filter, locale)}</b><small>{getCategoryInfo(filter, locale).description}</small></div>
+        </div>
         {campaigns.length === 0 ? <div className="empty-community"><div className="empty-symbol">✳</div><div><h3>{t.noCampaigns}</h3><p>{t.noCampaignsSub}</p><button className="button button-green" onClick={() => navigate(user ? "/create" : "/signup")}>{t.start}<span>↗</span></button></div><div className="empty-side">YOUR<br />COMMUNITY<br />STARTS HERE</div></div> :
           <div className="campaign-grid">{visibleCampaigns.map((campaign, index) => <CampaignCard key={campaign.id} campaign={campaign} index={index} locale={locale} t={t} onOpen={() => void openCampaign(campaign.id)} />)}
             {visibleCampaigns.length === 0 && <div className="empty-filter">{t.empty}</div>}</div>}
@@ -372,7 +389,8 @@ function App() {
         <form className="create-form" onSubmit={(e) => void submitCreate(e)}>
           <div className="form-section-label"><span>01</span> YOUR STORY</div>
           <label>{t.title}<input name="title" required minLength={5} maxLength={120} placeholder="e.g. Celebrating Amina & Brian" /></label>
-          <div className="field-pair"><CategorySelectFields locale={locale} t={t} category={createCategory} customCategory={createCustomCategory} onCategoryChange={setCreateCategory} onCustomCategoryChange={setCreateCustomCategory} /><label>{t.target}<div className="input-prefix"><span>KES</span><input name="targetMinor" type="number" min="1" step="1" required placeholder="250,000" /></div></label></div>
+          <CategorySelectFields locale={locale} t={t} category={createCategory} customCategory={createCustomCategory} onCategoryChange={setCreateCategory} onCustomCategoryChange={setCreateCustomCategory} />
+          <label>{t.target}<div className="input-prefix"><span>KES</span><input name="targetMinor" type="number" min="1" step="1" required placeholder="250,000" /></div></label>
           <label>{t.description}<textarea name="description" required minLength={20} maxLength={5000} rows={5} placeholder="Tell people who this is for and why this moment matters…" /></label>
           <div className="form-section-label"><span>02</span> THE DETAILS</div>
           <div className="field-pair"><label>{t.eventDate}<input name="eventDate" type="date" /></label><label>{t.endDate}<input name="endsOn" type="date" min={new Date().toISOString().slice(0, 10)} required /></label></div>
@@ -442,31 +460,77 @@ function CategorySelectFields({
   locale: Locale; t: typeof copy.en; category: string; customCategory: string;
   onCategoryChange: (value: string) => void; onCustomCategoryChange: (value: string) => void;
 }) {
-  return <>
-    <label>{t.category}
-      <select
-        name="category"
-        value={category}
-        onChange={(e) => {
-          const next = e.target.value;
-          onCategoryChange(next);
-          if (next !== "Other") onCustomCategoryChange("");
-        }}
-        required
+  const [open, setOpen] = useState(false);
+  const selectedInfo = category ? getCategoryInfo(category, locale) : null;
+  const pick = (next: string) => {
+    onCategoryChange(next);
+    if (next !== "Other") onCustomCategoryChange("");
+    setOpen(false);
+  };
+  const renderOption = (cat: string) => {
+    const info = getCategoryInfo(cat, locale);
+    const active = category === cat;
+    return (
+      <button
+        type="button"
+        key={cat}
+        role="option"
+        aria-selected={active}
+        className={`category-menu-option ${active ? "active" : ""}`}
+        onClick={() => pick(cat)}
       >
-        <option value="" disabled>{t.selectCategory}</option>
+        <img className="category-thumb" src={info.image} alt="" />
+        <span className="category-option-copy">
+          <b>{getCategoryLabel(cat, locale)}</b>
+          <small>{info.description}</small>
+        </span>
+        {active && <span className="category-option-check" aria-hidden="true">✓</span>}
+      </button>
+    );
+  };
+
+  return <div className="category-picker-field">
+    <span className="category-picker-label">{t.category}</span>
+    <input type="hidden" name="category" value={category} />
+    <button
+      type="button"
+      className="category-menu-trigger"
+      aria-haspopup="listbox"
+      aria-expanded={open}
+      onClick={() => setOpen((prev) => !prev)}
+    >
+      {selectedInfo ? (
+        <>
+          <img className="category-thumb" src={selectedInfo.image} alt="" />
+          <span className="category-option-copy">
+            <b>{getCategoryLabel(category, locale)}</b>
+            <small>{selectedInfo.description}</small>
+          </span>
+        </>
+      ) : (
+        <span className="category-option-copy">
+          <b>{t.selectCategory}</b>
+          <small>{locale === "sw" ? "Chagua kundi linalofaa harambee au sherehe yako" : "Select the category that best describes your celebration or cause"}</small>
+        </span>
+      )}
+      <span className="category-trigger-arrow" aria-hidden="true">{open ? "▲" : "▼"}</span>
+    </button>
+    {open && (
+      <div className="category-menu-dropdown" role="listbox" aria-label={t.category}>
         {CATEGORY_GROUPS.map((group) => (
-          <optgroup key={group.label.en} label={group.label[locale]}>
-            {group.categories.map((cat) => (
-              <option key={cat} value={cat}>{getCategoryLabel(cat, locale)}</option>
-            ))}
-          </optgroup>
+          <div className="category-menu-group" key={group.label.en}>
+            <div className="category-menu-group-label">{group.label[locale]}</div>
+            {group.categories.map((cat) => renderOption(cat))}
+          </div>
         ))}
-        <option value="Other">{getCategoryLabel("Other", locale)}</option>
-      </select>
-    </label>
+        <div className="category-menu-group">
+          <div className="category-menu-group-label">{locale === "sw" ? "Maalumu" : "Custom"}</div>
+          {renderOption("Other")}
+        </div>
+      </div>
+    )}
     {category === "Other" && (
-      <label>{t.customCategoryLabel}
+      <label className="custom-category-field">{t.customCategoryLabel}
         <input
           name="customCategory"
           value={customCategory}
@@ -478,15 +542,16 @@ function CategorySelectFields({
         />
       </label>
     )}
-  </>;
+  </div>;
 }
 
 function CampaignCard({ campaign, index, locale, t, onOpen }: { campaign: Campaign; index: number; locale: Locale; t: typeof copy.en; onOpen: () => void }) {
   const percent = Math.min(100, Math.round(campaign.raisedMinor / campaign.targetMinor * 100));
   const categoryLabel = getCategoryLabel(campaign.category, locale, campaign.customCategory);
+  const categoryInfo = getCategoryInfo(campaign.category, locale);
   return <article className={`campaign-card card-${index % 3}`} onClick={onOpen} tabIndex={0} onKeyDown={(e) => e.key === "Enter" && onOpen()}>
     <div className="card-image" style={campaign.coverImage ? { backgroundImage: `url("${campaign.coverImage}")` } : undefined}>
-      {!campaign.coverImage && <div className={`card-art card-art-${index % 3}`}><span className="card-art-shape">✳</span><span className="card-art-type">{categoryLabel.toUpperCase()}</span></div>}
+      {!campaign.coverImage && <div className={`card-art card-art-${index % 3}`}><img className="card-art-img" src={categoryInfo.image} alt={categoryLabel} /><span className="card-art-type">{categoryLabel.toUpperCase()}</span></div>}
       <span className="category-tag">{categoryLabel}</span><button className="card-arrow" aria-label={`Open ${campaign.title}`}>↗</button>
     </div>
     <div className="card-body"><div className="organizer-line"><span className="organizer-dot" aria-hidden="true">✳</span><span>{t.privateBeneficiary}</span><span className="verified-mini">✦</span></div><h3>{campaign.title}</h3><p className="card-description">{campaign.description}</p>
@@ -937,7 +1002,7 @@ function CampaignDetail({ campaign, viewer, defaultAnonymous, locale, t, onBack,
     {campaign.status !== "published" && <div className="verification-callout"><span className="callout-symbol">i</span><p>This fundraiser is <b>{campaign.status}</b> and is not visible to contributors. Verify organizer email and phone before publishing.</p></div>}
     <div className="detail-layout">
       <div className="detail-main">
-        <div className="detail-cover" style={campaign.coverImage ? { backgroundImage: `url("${campaign.coverImage}")` } : undefined}><span className="category-tag">{categoryLabel}</span>{!campaign.coverImage && <span className="detail-art">✳</span>}<span className="detail-cover-caption">TOGETHER, WE CAN</span></div>
+        <div className="detail-cover" style={campaign.coverImage ? { backgroundImage: `url("${campaign.coverImage}")` } : undefined}><span className="category-tag">{categoryLabel}</span>{!campaign.coverImage && <img className="detail-art-img" src={getCategoryInfo(campaign.category, locale).image} alt={categoryLabel} />}<span className="detail-cover-caption">TOGETHER, WE CAN</span></div>
         <div className="organizer-line detail-organizer"><span className="organizer-dot" aria-hidden="true">✳</span><span>{isOrganizer ? <>Private beneficiary: <b>{campaign.recipientName}</b></> : t.privateBeneficiary}</span></div>
         <h1>{campaign.title}</h1><p className="detail-subtitle">{categoryLabel}{campaign.eventDate ? ` · ${dateLabel(campaign.eventDate)}` : ""}{campaign.eventLocation ? ` · ${campaign.eventLocation}` : ""}</p>
         {isOrganizer && <div className="campaign-manage-actions"><button className="button button-outline" onClick={() => setEditMode(!editMode)}>{editMode ? "Cancel editing" : "Edit fundraiser"}</button>{campaign.status === "draft" && <button className="button button-green" onClick={() => void publishCampaign()}>Publish fundraiser ↗</button>}</div>}
