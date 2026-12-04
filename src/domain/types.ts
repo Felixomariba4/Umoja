@@ -2,6 +2,14 @@ export type Role = "organizer" | "contributor" | "admin";
 export type CampaignStatus = "draft" | "published" | "hidden" | "suspended";
 export type RecipientType = "organizer" | "beneficiary" | "organization";
 export type Visibility = "public" | "unlisted";
+export type PayoutChannel = "mpesa" | "bank" | "card_subaccount";
+
+export interface PayoutMethodPreference {
+  channel: PayoutChannel;
+  accountLabel?: string;
+  settlementCurrency: "KES";
+  updatedAt: string;
+}
 
 export interface User {
   id: string;
@@ -14,6 +22,10 @@ export interface User {
   emailVerified: boolean;
   phoneVerified: boolean;
   suspended?: boolean;
+  acceptedRulesVersion?: string;
+  acceptedRulesAt?: string;
+  defaultAnonymous?: boolean;
+  payoutMethod?: PayoutMethodPreference;
 }
 export interface Campaign {
   id: string;

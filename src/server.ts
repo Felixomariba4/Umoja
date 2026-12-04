@@ -7,7 +7,17 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { store } from "./data/store.js";
 import { Campaign, CampaignComment, CampaignPhoto, CampaignUpdate, Contribution, Pledge } from "./domain/types.js";
-import { canDiscoverCampaign, canManageCampaign, canViewCampaign, confirmedRaisedMinor } from "./domain/campaignRules.js";
+import {
+  canDiscoverCampaign,
+  canManageCampaign,
+  canViewCampaign,
+  confirmedRaisedMinor,
+  maskEmail,
+  sanitizeCampaignView,
+} from "./domain/campaignRules.js";
+import { CAMPAIGN_CATEGORIES, isValidCategorySelection, resolveCategoryFields } from "./domain/categories.js";
+import { UMOJA_RULES_VERSION, UMOJA_RULE_SECTIONS } from "./domain/rules.js";
+import { generateOtpCode, hashOtpCode, sendOtpEmail, verifyOtpHash } from "./notifications/otpService.js";
 import { PaystackProvider } from "./payments/paystackProvider.js";
 import { processVerifiedWebhook } from "./payments/webhookProcessor.js";
 import { detectImageFormat } from "./storage/imageFormat.js";
@@ -70,7 +80,7 @@ function requireAdmin(req: Request, res: Response): boolean {
 }
 function errorHandler(error: unknown, _req: Request, res: Response, _next: NextFunction) {
   if (error instanceof z.ZodError) {
-    res.status(400).json({ error: "Please check the information and try again.", details: error.issues });
+    res.status(400).json({ error: error.issues[0]?.message || "Please check the information and try again.", details: error.issues });
     return;
   }
   if (error instanceof multer.MulterError) {
@@ -81,8 +91,8 @@ function errorHandler(error: unknown, _req: Request, res: Response, _next: NextF
   console.error(error);
   res.status(500).json({ error: "Something went wrong. Please try again." });
 }
-function safeCampaign(campaign: Campaign) {
-  return {
+function safeCampaign(campaign: Campaign, includePrivate = false) {
+  return sanitizeCampaignView({
     ...campaign,
     raisedMinor: confirmedRaisedMinor(campaign.id, store.contributions.values()),
     contributionCount: [...store.contributions.values()].filter((item) => item.campaignId === campaign.id && item.status === "paid").length,
@@ -91,7 +101,7 @@ function safeCampaign(campaign: Campaign) {
     updates: [...campaign.updates].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     photos: [...campaign.photos].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     comments: [...campaign.comments].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-  };
+  }, includePrivate);
 }
 function canManage(req: Request, campaign: Campaign) {
   const user = currentUser(req);
@@ -145,23 +155,111 @@ app.post("/api/payments/paystack/webhook", express.raw({ type: "application/json
 
 app.use(express.json({ limit: "256kb" }));
 
-app.post("/api/auth/register", (req, res) => {
+app.get("/api/rules", (_req, res) => {
+  res.json({ version: UMOJA_RULES_VERSION, sections: UMOJA_RULE_SECTIONS });
+});
+
+async function issueEmailOtpForUser(user: NonNullable<ReturnType<typeof currentUser>>) {
+  const code = generateOtpCode();
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  store.emailOtps.set(user.id, {
+    email: user.email,
+    codeHash: hashOtpCode(user.email, code),
+    expiresAt,
+    attempts: 0,
+  });
+  const result = await sendOtpEmail(user.email, code);
+  store.recordAudit(user.id, "auth_otp_sent", "user", user.id);
+  return result;
+}
+
+app.post("/api/auth/register", async (req, res) => {
   const input = z.object({
     name: z.string().trim().min(2).max(100),
     email: z.string().trim().email().max(254),
     password: z.string().min(12).max(200),
     phone: z.string().trim().min(7).max(24).optional(),
     gender: z.enum(["woman", "man", "non_binary", "self_described", "prefer_not_to_say"]).optional(),
+    acceptRules: z.boolean().refine((value) => value === true, "You must agree to the Umoja Rules before creating an account."),
   }).parse(req.body);
   if (store.userByEmail(input.email)) return res.status(409).json({ error: "An account with that email already exists." });
   const admins = (process.env.ADMIN_EMAILS ?? "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
   const roles: ("organizer" | "contributor" | "admin")[] = admins.includes(input.email.toLowerCase())
     ? ["organizer", "contributor", "admin"]
     : ["organizer", "contributor"];
-  const user = store.createUser(input.name, input.email, roles, passwordDigest(input.password), input.phone, input.gender);
+  const acceptedAt = new Date().toISOString();
+  const user = store.createUser(
+    input.name,
+    input.email,
+    roles,
+    passwordDigest(input.password),
+    input.phone,
+    input.gender,
+    UMOJA_RULES_VERSION,
+    acceptedAt,
+  );
+  store.recordAudit(user.id, "auth_rules_accepted", "user", user.id);
+  const otpResult = await issueEmailOtpForUser(user).catch((error) => {
+    console.error("Failed to send registration OTP email:", error instanceof Error ? error.message : error);
+    return { delivered: false, mode: "unconfigured" as const, devCode: undefined };
+  });
   const token = store.createSession(user.id);
   res.setHeader("Set-Cookie", sessionCookie(token));
-  res.status(201).json({ user: publicUser(user), verification: "Email and phone verification are not configured yet; publishing is disabled." });
+  res.status(201).json({
+    user: publicUser(user),
+    otp: { sent: otpResult.delivered, mode: otpResult.mode, devCode: otpResult.devCode },
+    verification: otpResult.delivered
+      ? `A 6-digit verification code was sent to ${user.email}.`
+      : "Email verification delivery failed or is not configured yet.",
+  });
+});
+
+app.post("/api/auth/otp/send", async (req, res) => {
+  if (!requireUser(req, res)) return;
+  const user = currentUser(req)!;
+  if (user.emailVerified) {
+    return res.json({ ok: true, alreadyVerified: true, message: "Your email is already verified." });
+  }
+  const otpResult = await issueEmailOtpForUser(user);
+  if (!otpResult.delivered) {
+    return res.status(503).json({ error: "Email OTP delivery is not configured on the server." });
+  }
+  res.json({
+    ok: true,
+    mode: otpResult.mode,
+    devCode: otpResult.devCode,
+    message: otpResult.mode === "smtp"
+      ? `Verification OTP sent to ${user.email}.`
+      : `Dev OTP generated for ${user.email} (check server log or preview).`,
+  });
+});
+
+app.post("/api/auth/otp/verify", (req, res) => {
+  if (!requireUser(req, res)) return;
+  const user = currentUser(req)!;
+  const input = z.object({
+    code: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit OTP code."),
+  }).parse(req.body);
+  const challenge = store.emailOtps.get(user.id);
+  if (!challenge || challenge.email !== user.email) {
+    return res.status(400).json({ error: "No active OTP request found. Request a new code first." });
+  }
+  if (Date.now() > Date.parse(challenge.expiresAt)) {
+    store.emailOtps.delete(user.id);
+    return res.status(400).json({ error: "That OTP code has expired. Request a new code." });
+  }
+  if (challenge.attempts >= 5) {
+    store.emailOtps.delete(user.id);
+    return res.status(429).json({ error: "Too many incorrect attempts. Request a new OTP code." });
+  }
+  if (!verifyOtpHash(user.email, input.code, challenge.codeHash)) {
+    challenge.attempts += 1;
+    return res.status(400).json({ error: `Incorrect OTP code. ${5 - challenge.attempts} attempts remaining.` });
+  }
+  store.emailOtps.delete(user.id);
+  user.emailVerified = true;
+  store.recordAudit(user.id, "auth_email_verified", "user", user.id);
+  res.json({ ok: true, user: publicUser(user), message: "Email verified successfully." });
 });
 app.post("/api/auth/login", (req, res) => {
   const input = z.object({ email: z.string().email(), password: z.string().min(1) }).parse(req.body);
@@ -174,11 +272,56 @@ app.post("/api/auth/login", (req, res) => {
   res.json({ user: publicUser(user) });
 });
 function publicUser(user: NonNullable<ReturnType<typeof currentUser>>) {
-  return { id: user.id, name: user.name, email: user.email, roles: user.roles, emailVerified: user.emailVerified, phoneVerified: user.phoneVerified };
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    gender: user.gender,
+    roles: user.roles,
+    emailVerified: user.emailVerified,
+    phoneVerified: user.phoneVerified,
+    acceptedRulesVersion: user.acceptedRulesVersion,
+    acceptedRulesAt: user.acceptedRulesAt,
+    defaultAnonymous: user.defaultAnonymous ?? true,
+    payoutMethod: user.payoutMethod,
+  };
 }
 app.get("/api/auth/me", (req, res) => {
   const user = currentUser(req);
   res.json({ user: user ? publicUser(user) : null });
+});
+app.patch("/api/account", (req, res) => {
+  if (!requireUser(req, res)) return;
+  const user = currentUser(req)!;
+  const input = z.object({
+    name: z.string().trim().min(2).max(100).optional(),
+    phone: z.union([z.literal(""), z.string().trim().min(7).max(24)]).optional(),
+    gender: z.union([z.literal(""), z.enum(["woman", "man", "non_binary", "self_described", "prefer_not_to_say"])]).optional(),
+    defaultAnonymous: z.boolean().optional(),
+  }).parse(req.body);
+  if (input.name !== undefined) user.name = input.name;
+  if (input.phone !== undefined) user.phone = input.phone || undefined;
+  if (input.gender !== undefined) user.gender = input.gender || undefined;
+  if (input.defaultAnonymous !== undefined) user.defaultAnonymous = input.defaultAnonymous;
+  store.recordAudit(user.id, "account_updated", "user", user.id);
+  res.json({ user: publicUser(user) });
+});
+app.patch("/api/payout-preferences", (req, res) => {
+  if (!requireUser(req, res)) return;
+  const user = currentUser(req)!;
+  const input = z.object({
+    channel: z.enum(["mpesa", "bank", "card_subaccount"]),
+    accountLabel: z.string().trim().max(80).optional(),
+  }).parse(req.body);
+  user.payoutMethod = {
+    channel: input.channel,
+    accountLabel: input.accountLabel || undefined,
+    settlementCurrency: "KES",
+    updatedAt: new Date().toISOString(),
+  };
+  store.recordAudit(user.id, "payout_preference_updated", "user", user.id);
+  res.json({ user: publicUser(user) });
 });
 app.post("/api/auth/logout", (req, res) => {
   const token = cookieValue(req, "umoja_session");
@@ -187,7 +330,6 @@ app.post("/api/auth/logout", (req, res) => {
   res.json({ ok: true });
 });
 
-const categories = ["Funeral & burial", "Wedding", "Initiation", "Graduation", "Birthday", "Anniversary", "Retirement", "Other"];
 const webUrl = z.string().url().max(2000).refine((value) => {
   const protocol = new URL(value).protocol;
   return protocol === "https:" || protocol === "http:";
@@ -195,7 +337,7 @@ const webUrl = z.string().url().max(2000).refine((value) => {
 const campaignInput = z.object({
   title: z.string().trim().min(5).max(120),
   description: z.string().trim().min(20).max(5000),
-  category: z.enum(["Funeral & burial", "Wedding", "Initiation", "Graduation", "Birthday", "Anniversary", "Retirement", "Other"]),
+  category: z.enum(CAMPAIGN_CATEGORIES),
   customCategory: z.string().trim().max(80).optional(),
   targetMinor: z.number().int().positive().max(1_000_000_000),
   startsOn: z.string().date(),
@@ -213,13 +355,13 @@ app.get("/api/campaigns", (req, res) => {
     .filter(canDiscoverCampaign)
     .filter((campaign) => !category || campaign.category === category)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .map(safeCampaign);
-  res.json({ campaigns, categories });
+    .map((campaign) => safeCampaign(campaign, false));
+  res.json({ campaigns, categories: CAMPAIGN_CATEGORIES });
 });
 app.get("/api/dashboard/campaigns", (req, res) => {
   if (!requireUser(req, res)) return;
   const user = currentUser(req)!;
-  const campaigns = [...store.campaigns.values()].filter((c) => c.organizerId === user.id).map(safeCampaign);
+  const campaigns = [...store.campaigns.values()].filter((c) => c.organizerId === user.id).map((campaign) => safeCampaign(campaign, true));
   res.json({ campaigns, verified: user.emailVerified && user.phoneVerified });
 });
 app.post("/api/campaigns", (req, res) => {
@@ -228,24 +370,31 @@ app.post("/api/campaigns", (req, res) => {
   if (!user.roles.includes("organizer")) return res.status(403).json({ error: "Organizer access required." });
   const input = campaignInput.parse(req.body);
   if (input.endsOn < input.startsOn) return res.status(400).json({ error: "End date must be on or after the start date." });
+  const categoryFields = resolveCategoryFields(input.category, input.customCategory);
+  if (!isValidCategorySelection(categoryFields.category, categoryFields.customCategory)) {
+    return res.status(400).json({ error: "Please enter a custom name (at least 2 characters) when selecting Other." });
+  }
   const campaign: Campaign = {
-    id: randomUUID(), organizerId: user.id, ...input, currency: "KES", status: "draft",
+    id: randomUUID(), organizerId: user.id, ...input, ...categoryFields, currency: "KES", status: "draft",
     updates: [], photos: [], comments: [], createdAt: new Date().toISOString(),
   };
   store.campaigns.set(campaign.id, campaign);
-  res.status(201).json({ campaign: safeCampaign(campaign), message: "Saved as a draft. Verified email and phone are required before publishing." });
+  res.status(201).json({ campaign: safeCampaign(campaign, true), message: "Saved as a draft. Verified email and phone are required before publishing." });
 });
 app.get("/api/campaigns/:id", (req, res) => {
   const campaign = store.campaigns.get(req.params.id);
   if (!campaign || !isVisible(req, campaign)) return res.status(404).json({ error: "Campaign not found." });
-  res.json({ campaign: safeCampaign(campaign) });
+  res.json({ campaign: safeCampaign(campaign, canManage(req, campaign)) });
 });
 app.get("/api/campaigns/:id/pledges", (req, res) => {
   if (!requireUser(req, res)) return;
   const campaign = store.campaigns.get(req.params.id);
   if (!campaign) return res.status(404).json({ error: "Campaign not found." });
   if (!canManage(req, campaign)) return res.status(403).json({ error: "Only the organizer can view pledge records." });
-  const pledges = [...store.pledges.values()].filter((pledge) => pledge.campaignId === campaign.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const pledges = [...store.pledges.values()]
+    .filter((pledge) => pledge.campaignId === campaign.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map(({ id, campaignId, displayName, amountMinor, note, createdAt }) => ({ id, campaignId, displayName, amountMinor, note, createdAt }));
   res.json({ pledges });
 });
 app.post("/api/campaigns/:id/publish", (req, res) => {
@@ -256,7 +405,7 @@ app.post("/api/campaigns/:id/publish", (req, res) => {
   const user = currentUser(req)!;
   if (!user.emailVerified || !user.phoneVerified) return res.status(403).json({ error: "Verify both email and phone before publishing. Verification delivery is not configured in this MVP." });
   campaign.status = "published";
-  res.json({ campaign: safeCampaign(campaign) });
+  res.json({ campaign: safeCampaign(campaign, true) });
 });
 app.patch("/api/campaigns/:id", (req, res) => {
   if (!requireUser(req, res)) return;
@@ -267,8 +416,18 @@ app.patch("/api/campaigns/:id", (req, res) => {
   if ((input.endsOn ?? campaign.endsOn) < (input.startsOn ?? campaign.startsOn)) {
     return res.status(400).json({ error: "End date must be on or after the start date." });
   }
-  Object.assign(campaign, input);
-  res.json({ campaign: safeCampaign(campaign) });
+  if (input.category !== undefined || input.customCategory !== undefined) {
+    const nextCategory = (input.category ?? campaign.category) as typeof CAMPAIGN_CATEGORIES[number];
+    const nextCustom = input.customCategory !== undefined ? input.customCategory : campaign.customCategory;
+    const categoryFields = resolveCategoryFields(nextCategory, nextCustom);
+    if (!isValidCategorySelection(categoryFields.category, categoryFields.customCategory)) {
+      return res.status(400).json({ error: "Please enter a custom name (at least 2 characters) when selecting Other." });
+    }
+    Object.assign(campaign, input, categoryFields);
+  } else {
+    Object.assign(campaign, input);
+  }
+  res.json({ campaign: safeCampaign(campaign, true) });
 });
 app.post("/api/campaigns/:id/updates", (req, res) => {
   if (!requireUser(req, res)) return;
@@ -410,7 +569,7 @@ app.get("/api/admin/reports", (req, res) => {
 app.get("/api/admin/users", (req, res) => {
   if (!requireAdmin(req, res)) return;
   res.json({ users: [...store.users.values()].map(({ id, name, email, roles, suspended, emailVerified, phoneVerified }) =>
-    ({ id, name, email, roles, suspended: !!suspended, emailVerified, phoneVerified })) });
+    ({ id, name, email: maskEmail(email), roles, suspended: !!suspended, emailVerified, phoneVerified })) });
 });
 app.post("/api/admin/reports/:id/review", (req, res) => {
   if (!requireAdmin(req, res)) return;
@@ -428,7 +587,7 @@ app.post("/api/admin/reports/:id/review", (req, res) => {
 app.get("/api/admin/payments", (req, res) => {
   if (!requireAdmin(req, res)) return;
   res.json({
-    contributions: [...store.contributions.values()].map((c) => ({ ...c, displayName: c.anonymous ? "Anonymous" : c.displayName })),
+    contributions: [...store.contributions.values()].map((c) => ({ ...c, userId: null, displayName: c.anonymous ? "Anonymous" : "Supporter" })),
     webhookEventIds: [...store.processedWebhooks],
     auditLog: store.auditLog.filter((entry) => entry.targetType === "webhook_event" || entry.action.includes("payment")),
     launchGate: "Live checkout disabled until Paystack Kenya/KES eligibility and compliant direct-organizer payout are confirmed.",

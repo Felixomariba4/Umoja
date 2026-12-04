@@ -1,6 +1,13 @@
 import { Pool } from "pg";
 import { Campaign, Contribution, Pledge, Report, User } from "../domain/types.js";
 
+export interface EmailOtpChallenge {
+  email: string;
+  codeHash: string;
+  expiresAt: string;
+  attempts: number;
+}
+
 export interface PersistedState {
   users: [string, User][];
   sessions: [string, string][];
@@ -11,6 +18,7 @@ export interface PersistedState {
   paymentAttempts: [string, { reference: string; contributionId: string; amountMinor: number; currency: "KES" }][];
   processedWebhooks: string[];
   auditLog: { id: string; actorUserId: string | null; action: string; targetType: string; targetId: string; createdAt: string }[];
+  emailOtps?: [string, EmailOtpChallenge][];
 }
 
 export class PostgresPersistence {

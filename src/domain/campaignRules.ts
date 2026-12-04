@@ -23,3 +23,24 @@ export function confirmedRaisedMinor(campaignId: string, contributions: Iterable
 export function paymentAttemptMatches(attempt: { amountMinor: number; currency: string } | undefined, amount: unknown, currency: unknown): boolean {
   return !!attempt && Number.isSafeInteger(amount) && attempt.amountMinor === amount && attempt.currency === currency;
 }
+
+/** Masks an email address so full personal email strings are never exposed in moderation/admin lists. */
+export function maskEmail(email: string): string {
+  const [local, domain] = email.split("@");
+  if (!local || !domain) return "hidden";
+  const prefix = local.slice(0, 1);
+  return `${prefix}***@${domain}`;
+}
+
+/** Strips organizerId and masks recipientName for non-manager/public campaign payloads. */
+export function sanitizeCampaignView<T extends Campaign>(
+  campaign: T,
+  includePrivate: boolean,
+): Omit<T, "organizerId"> & { canManage: boolean } {
+  const { organizerId: _omitted, ...rest } = campaign;
+  return {
+    ...rest,
+    recipientName: includePrivate ? campaign.recipientName : "Private beneficiary",
+    canManage: includePrivate,
+  };
+}

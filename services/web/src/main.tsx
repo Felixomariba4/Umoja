@@ -1,11 +1,25 @@
 import React, { FormEvent, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { CAMPAIGN_CATEGORIES, CATEGORY_GROUPS, CategoryLocale, getCategoryLabel } from "../../../src/domain/categories.js";
+import { UMOJA_RULES_VERSION, UMOJA_RULE_SECTIONS } from "../../../src/domain/rules.js";
 import "./style.css";
 
-type User = { id: string; name: string; email: string; roles: string[]; emailVerified: boolean; phoneVerified: boolean };
+type PayoutChannel = "mpesa" | "bank" | "card_subaccount";
+type PayoutMethodPreference = {
+  channel: PayoutChannel;
+  accountLabel?: string;
+  settlementCurrency: "KES";
+  updatedAt: string;
+};
+type User = {
+  id: string; name: string; email: string; phone?: string; gender?: string;
+  roles: string[]; emailVerified: boolean; phoneVerified: boolean;
+  acceptedRulesVersion?: string; acceptedRulesAt?: string;
+  defaultAnonymous?: boolean; payoutMethod?: PayoutMethodPreference;
+};
 type PledgeEntry = { id: string; displayName: string; amountMinor: number; note: string; createdAt: string };
 type Campaign = {
-  id: string; organizerId: string; title: string; description: string; category: string; targetMinor: number;
+  id: string; canManage?: boolean; title: string; description: string; category: string; customCategory?: string; targetMinor: number;
   currency: "KES"; startsOn: string; endsOn: string; eventDate?: string; eventLocation?: string; coverImage?: string;
   recipientType: string; recipientName: string; access: "public" | "unlisted"; status: string;
   raisedMinor: number; contributionCount: number; pledgedMinor: number; pledgeCount: number;
@@ -13,10 +27,22 @@ type Campaign = {
   photos: { id: string; url: string; caption: string }[];
   comments: { id: string; displayName: string; message: string; createdAt: string }[];
 };
-const categories = ["All", "Funeral & burial", "Wedding", "Initiation", "Graduation", "Birthday", "Anniversary", "Retirement", "Other"];
+type Screen = "dashboard" | "payouts" | "settings" | "account" | "support" | "login" | "signup" | "create" | "campaign";
+function screenFromPath(path: string): Screen {
+  if (path === "/payouts") return "payouts";
+  if (path === "/settings") return "settings";
+  if (path === "/account") return "account";
+  if (path === "/support" || path === "/about" || path === "/rules") return "support";
+  if (path === "/login" || path === "/signin") return "login";
+  if (path === "/signup" || path === "/register") return "signup";
+  if (path === "/create") return "create";
+  return "dashboard";
+}
+const filterCategories = ["All", ...CAMPAIGN_CATEGORIES] as const;
 const copy = {
   en: {
-    explore: "Explore", dashboard: "My dashboard", start: "Start a fundraiser", signIn: "Sign in",
+    explore: "Explore", dashboard: "Dashboard", payouts: "Payouts", settings: "Settings", myAccount: "My account", supportHelp: "Support / Help",
+    start: "Start a fundraiser", signIn: "Sign in",
     eyebrow: "COMMUNITY, CLOSER", hero: "Big moments are better, together.", intro: "Create a celebration fundraiser and bring the people who care together — one contribution, one kind word, one shared moment at a time.",
     discover: "Find a fundraiser", trust: "A more human way to show up for each other", active: "Community fundraisers",
     noCampaigns: "Your community stories will live here.", noCampaignsSub: "Be the first to start a fundraiser and bring people together.",
@@ -27,8 +53,17 @@ const copy = {
     name: "Your name", email: "Email address", amount: "Contribution (KES)", message: "Leave a message", signOut: "Sign out",
     loginTitle: "Welcome back", registerTitle: "Create your account", password: "Password (12+ characters)", emailPlaceholder: "you@example.com",
     register: "Create account", login: "Sign in", createTitle: "Start something meaningful", target: "Fundraising goal (KES)", endDate: "Fundraiser end date",
-    eventDate: "Celebration date", location: "Location (optional)", category: "Celebration", title: "Fundraiser title", description: "Tell the story",
-    recipient: "Who will receive the support?", cover: "Cover image URL (optional)", visibility: "Who can find this fundraiser?",
+    eventDate: "Celebration date", location: "Location (optional)", category: "Cause or celebration", selectCategory: "Choose a cause or celebration",
+    customCategoryLabel: "Custom cause or celebration name", customCategoryPlaceholder: "e.g. Borehole project or family thanksgiving",
+    title: "Fundraiser title", description: "Tell the story",
+    recipient: "Who will receive the support? (kept private)", cover: "Cover image URL (optional)", visibility: "Who can find this fundraiser?",
+    privateBeneficiary: "Verified community cause", privateAccountNote: "Private account · Personal details hidden",
+    umojaRules: "Umoja Rules", rulesTitle: "Umoja community & payment rules",
+    rulesIntro: "To protect Kenyan celebrations, comply with Paystack Kenya rules, and keep personal data private, every organizer and member agrees to the rules below.",
+    agreeRulesLabel: "I have read and agree to the Umoja Rules (Kenyan celebrations, Paystack terms, and zero personal data exposure).",
+    agreeRulesError: "Please read and agree to the Umoja Rules before creating your account.",
+    menuOpen: "Open navigation menu", menuClose: "Close navigation menu", home: "Home", aboutContact: "Support / Help",
+    backToDashboard: "Back to dashboard",
     public: "Public — listed for everyone", unlisted: "Unlisted — only people with the link", saveDraft: "Save fundraiser",
     draftNotice: "Your draft is saved. Email and phone verification are required before publishing.",
     report: "Report fundraiser", reportReason: "Tell us why you are reporting this fundraiser", sendReport: "Send report",
@@ -40,7 +75,8 @@ const copy = {
     latest: "Latest from the community", learn: "Every contribution matters", createSuccess: "Fundraiser saved as a draft.",
   },
   sw: {
-    explore: "Gundua", dashboard: "Dashibodi yangu", start: "Anzisha mchango", signIn: "Ingia",
+    explore: "Gundua", dashboard: "Dashibodi", payouts: "Malipo", settings: "Mipangilio", myAccount: "Akaunti yangu", supportHelp: "Msaada",
+    start: "Anzisha mchango", signIn: "Ingia",
     eyebrow: "JAMII, PAMOJA", hero: "Nyakati muhimu ni bora tukiwa pamoja.", intro: "Anzisha mchango wa sherehe na uwalete pamoja watu wanaojali — mchango mmoja, neno la faraja, na wakati mmoja wa pamoja.",
     discover: "Tafuta mchango", trust: "Njia ya kibinadamu zaidi ya kusaidiana", active: "Michango ya jamii",
     noCampaigns: "Hadithi za jamii yako zitaonekana hapa.", noCampaignsSub: "Anzisha mchango wa kwanza na uwaunganishe watu.",
@@ -51,8 +87,17 @@ const copy = {
     name: "Jina lako", email: "Barua pepe", amount: "Mchango (KES)", message: "Acha ujumbe", signOut: "Toka",
     loginTitle: "Karibu tena", registerTitle: "Fungua akaunti", password: "Nenosiri (herufi 12+)", emailPlaceholder: "wewe@example.com",
     register: "Fungua akaunti", login: "Ingia", createTitle: "Anzisha jambo lenye maana", target: "Lengo la mchango (KES)", endDate: "Tarehe ya mwisho",
-    eventDate: "Tarehe ya sherehe", location: "Mahali (si lazima)", category: "Sherehe", title: "Jina la mchango", description: "Eleza hadithi",
-    recipient: "Nani atapokea msaada?", cover: "Kiungo cha picha (si lazima)", visibility: "Nani anaweza kupata mchango huu?",
+    eventDate: "Tarehe ya sherehe", location: "Mahali (si lazima)", category: "Sababu au sherehe", selectCategory: "Chagua sababu au sherehe",
+    customCategoryLabel: "Jina la sababu au sherehe", customCategoryPlaceholder: "mf. Mradi wa maji au shukrani ya familia",
+    title: "Jina la mchango", description: "Eleza hadithi",
+    recipient: "Nani atapokea msaada? (huhifadhiwa kwa siri)", cover: "Kiungo cha picha (si lazima)", visibility: "Nani anaweza kupata mchango huu?",
+    privateBeneficiary: "Sababu ya jamii iliyothibitishwa", privateAccountNote: "Akaunti ya faragha · Maelezo binafsi yamefichwa",
+    umojaRules: "Kanuni za Umoja", rulesTitle: "Kanuni za jamii na malipo ya Umoja",
+    rulesIntro: "Kulinda sherehe za Kenya, kufuata masharti ya Paystack Kenya, na kuweka data za kibinafsi kwa siri, kila mwanachama anakubali kanuni zifuatazo.",
+    agreeRulesLabel: "Nimesoma na nakubali Kanuni za Umoja (sherehe za Kenya, masharti ya Paystack, na ulinzi wa faragha).",
+    agreeRulesError: "Tafadhali soma na ukubali Kanuni za Umoja kabla ya kufungua akaunti.",
+    menuOpen: "Fungua menyu", menuClose: "Funga menyu", home: "Nyumbani", aboutContact: "Msaada",
+    backToDashboard: "Rudi dashibodini",
     public: "Wazi — kila mtu anaweza kuona", unlisted: "Kiungo pekee — wasio na kiungo hawawezi kuona", saveDraft: "Hifadhi rasimu",
     draftNotice: "Rasimu imehifadhiwa. Thibitisha barua pepe na simu kabla ya kuchapisha.",
     report: "Ripoti mchango", reportReason: "Eleza sababu ya kuripoti", sendReport: "Tuma ripoti",
@@ -64,7 +109,7 @@ const copy = {
     latest: "Habari za hivi karibuni", learn: "Kila mchango una maana", createSuccess: "Rasimu imehifadhiwa.",
   },
 };
-type Locale = keyof typeof copy;
+type Locale = CategoryLocale;
 const money = (minor: number) => new Intl.NumberFormat("en-KE", { style: "currency", currency: "KES", maximumFractionDigits: 0 }).format(Math.floor(minor / 100));
 const dateLabel = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString("en-KE", { day: "numeric", month: "short", year: "numeric" });
 
@@ -83,11 +128,16 @@ function App() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [selected, setSelected] = useState<Campaign | null>(null);
   const [filter, setFilter] = useState("All");
-  const [screen, setScreen] = useState(window.location.pathname === "/dashboard" ? "dashboard" : window.location.pathname === "/create" ? "create" : window.location.pathname === "/signin" ? "signin" : window.location.pathname === "/about" ? "about" : "home");
+  const [screen, setScreen] = useState<Screen>(() => screenFromPath(window.location.pathname));
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [acceptedRules, setAcceptedRules] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [devOtpPreview, setDevOtpPreview] = useState("");
+  const [defaultAnonymousPref, setDefaultAnonymousPref] = useState(true);
+  const [createCategory, setCreateCategory] = useState("");
+  const [createCustomCategory, setCreateCustomCategory] = useState("");
 
   const refresh = async () => {
     try {
@@ -97,6 +147,7 @@ function App() {
       ]);
       setCampaigns(all);
       setUser(account);
+      if (account?.defaultAnonymous !== undefined) setDefaultAnonymousPref(account.defaultAnonymous);
     } catch (e) { setError(e instanceof Error ? e.message : "API is unavailable."); }
   };
   useEffect(() => {
@@ -112,21 +163,30 @@ function App() {
   const navigate = (to: string) => {
     window.history.pushState({}, "", to);
     const path = new URL(to, window.location.origin).pathname;
-    setScreen(path === "/create" ? "create" : path === "/dashboard" ? "dashboard" : path === "/signin" ? "signin" : path === "/about" ? "about" : "home");
+    setScreen(screenFromPath(path));
+    setMenuOpen(false);
     setSelected(null); setNotice(""); setError("");
-    if (path === "/") void refresh();
+    if (path === "/" || path === "/dashboard") void refresh();
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
   useEffect(() => {
     const onPop = () => {
       const path = window.location.pathname;
+      setMenuOpen(false);
       if (path.startsWith("/campaign/")) {
         setScreen("campaign");
         api<{ campaign: Campaign }>(`/api/campaigns/${encodeURIComponent(path.slice("/campaign/".length))}`).then((r) => setSelected(r.campaign)).catch((e) => setError(e.message));
-      } else setScreen(path === "/create" ? "create" : path === "/dashboard" ? "dashboard" : path === "/signin" ? "signin" : path === "/about" ? "about" : "home");
+      } else setScreen(screenFromPath(path));
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
     };
     window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, []);
   const openCampaign = async (id: string) => {
     try {
@@ -137,15 +197,29 @@ function App() {
   const visibleCampaigns = useMemo(() => campaigns.filter((c) => filter === "All" || c.category === filter), [campaigns, filter]);
   const alertMessage = (message: string, isError = false) => { setNotice(isError ? "" : message); setError(isError ? message : ""); };
 
-  const submitAuth = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+  const submitAuth = async (event: FormEvent<HTMLFormElement>, mode: "login" | "signup") => {
+    event.preventDefault(); setError(""); setNotice("");
+    if (mode === "signup" && !acceptedRules) {
+      setError(t.agreeRulesError);
+      return;
+    }
+    setBusy(true);
     const fd = new FormData(event.currentTarget);
-    const payload = Object.fromEntries(fd.entries());
+    const payload: Record<string, unknown> = Object.fromEntries(fd.entries());
     for (const key of ["phone", "gender"]) if (!payload[key]) delete payload[key];
+    if (mode === "signup") payload.acceptRules = acceptedRules;
     try {
-      const path = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
-      const response = await api<{ user: User; verification?: string }>(path, { method: "POST", body: JSON.stringify(payload) });
-      setUser(response.user); navigate("/");
+      const path = mode === "signup" ? "/api/auth/register" : "/api/auth/login";
+      const response = await api<{
+        user: User;
+        verification?: string;
+        otp?: { sent: boolean; mode: string; devCode?: string };
+      }>(path, { method: "POST", body: JSON.stringify(payload) });
+      setUser(response.user);
+      if (response.user.defaultAnonymous !== undefined) setDefaultAnonymousPref(response.user.defaultAnonymous);
+      setAcceptedRules(false);
+      setDevOtpPreview(response.otp?.devCode ?? "");
+      navigate(mode === "signup" && !response.user.emailVerified ? "/account" : "/");
       alertMessage(response.verification || "You are signed in.");
     } catch (e) { setError(e instanceof Error ? e.message : "Sign-in failed."); }
     finally { setBusy(false); }
@@ -158,85 +232,152 @@ function App() {
     payload.access = fd.get("access") === "public" ? "public" : "unlisted";
     payload.recipientType = "beneficiary";
     payload.startsOn = new Date().toISOString().slice(0, 10);
+    if (payload.category !== "Other") delete payload.customCategory;
     for (const key of ["eventDate", "coverImage", "eventLocation", "customCategory"]) if (!payload[key]) delete payload[key];
     try {
       const response = await api<{ campaign: Campaign; message: string }>("/api/campaigns", { method: "POST", body: JSON.stringify(payload) });
-      alertMessage(response.message); setScreen("dashboard"); window.history.pushState({}, "", "/dashboard");
+      setCreateCategory(""); setCreateCustomCategory("");
+      alertMessage(response.message); setScreen("dashboard"); window.history.pushState({}, "", "/");
     } catch (e) { setError(e instanceof Error ? e.message : "Could not save your fundraiser."); }
     finally { setBusy(false); }
   };
-  const logout = async () => { await api("/api/auth/logout", { method: "POST" }).catch(() => undefined); setUser(null); void refresh(); };
+  const logout = async () => { await api("/api/auth/logout", { method: "POST" }).catch(() => undefined); setUser(null); setDevOtpPreview(""); void refresh(); };
 
   return <div className="app-shell">
     <header className="topbar">
       <a className="brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }} aria-label="Umoja home"><span className="brand-mark">u</span><span>umoja</span></a>
-      <nav className="desktop-nav" aria-label="Main navigation">
-        <button className={`nav-link ${screen === "home" ? "active" : ""}`} onClick={() => { navigate("/#discover"); window.setTimeout(() => document.getElementById("discover")?.scrollIntoView({ behavior: "smooth" }), 0); }}>{t.explore}</button>
-        {user && <button className="nav-link" onClick={() => navigate("/dashboard")}>{t.dashboard}</button>}
-      </nav>
       <div className="top-actions">
-        <button className="language-toggle" onClick={() => setLocale(locale === "en" ? "sw" : "en")} aria-label="Change language">{locale === "en" ? "EN" : "SW"} <span>⌄</span></button>
-        {user ? <button className="avatar-button" onClick={() => navigate("/dashboard")} aria-label="Open dashboard">{user.name.slice(0, 1).toUpperCase()}</button> : <button className="signin-link" onClick={() => { setAuthMode("login"); navigate("/signin"); }}>{t.signIn}</button>}
-        <button className="button button-dark header-cta" onClick={() => user ? navigate("/create") : (setAuthMode("register"), navigate("/signin"))}>{t.start}<span aria-hidden="true">↗</span></button>
+        {user ? <button className="avatar-button" onClick={() => navigate("/account")} aria-label={t.myAccount}>{user.name.slice(0, 1).toUpperCase()}</button> : <button className="signin-link" onClick={() => navigate("/login")}>{t.signIn}</button>}
+        <button className="button button-dark header-cta" onClick={() => navigate(user ? "/create" : "/signup")}>{t.start}<span aria-hidden="true">↗</span></button>
       </div>
     </header>
+    <button
+      type="button"
+      className="left-menu-fab"
+      onClick={() => setMenuOpen((open) => !open)}
+      aria-label={menuOpen ? t.menuClose : t.menuOpen}
+      aria-expanded={menuOpen}
+      aria-controls="umoja-side-drawer"
+    >
+      <span aria-hidden="true">{menuOpen ? "✕" : "☰"}</span>
+    </button>
+    {menuOpen && <div className="side-drawer-backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
+    <aside id="umoja-side-drawer" className={`side-drawer ${menuOpen ? "open" : ""}`} aria-label="Site navigation menu" aria-hidden={!menuOpen}>
+      <div className="side-drawer-head">
+        <span className="brand"><span className="brand-mark">u</span><span>umoja</span></span>
+        <button type="button" className="side-drawer-close" onClick={() => setMenuOpen(false)} aria-label={t.menuClose}>×</button>
+      </div>
+      <nav className="side-drawer-nav" aria-label="Main menu">
+        <button className={`side-drawer-link ${screen === "dashboard" ? "active" : ""}`} onClick={() => navigate("/")}>{t.dashboard}</button>
+        <button className={`side-drawer-link ${screen === "payouts" ? "active" : ""}`} onClick={() => navigate("/payouts")}>{t.payouts}</button>
+        <button className={`side-drawer-link ${screen === "settings" ? "active" : ""}`} onClick={() => navigate("/settings")}>{t.settings}</button>
+        <button className={`side-drawer-link ${screen === "account" ? "active" : ""}`} onClick={() => navigate("/account")}>{t.myAccount}</button>
+        <button className={`side-drawer-link ${screen === "support" ? "active" : ""}`} onClick={() => navigate("/support")}>{t.supportHelp}</button>
+      </nav>
+    </aside>
     {(notice || error) && <div className={`flash ${error ? "flash-error" : ""}`} role="status">{error || notice}<button onClick={() => { setError(""); setNotice(""); }} aria-label="Dismiss">×</button></div>}
 
-    {screen === "home" && <main>
-      <section className="hero">
-        <div className="hero-copy">
-          <div className="eyebrow"><span className="eyebrow-dot"></span>{t.eyebrow}</div>
-          <h1>{t.hero}</h1>
-          <p>{t.intro}</p>
-          <div className="hero-actions"><button className="button button-green" onClick={() => document.getElementById("discover")?.scrollIntoView({ behavior: "smooth" })}>{t.discover}<span>↓</span></button><button className="button button-text" onClick={() => user ? navigate("/create") : (setAuthMode("register"), navigate("/signin"))}>{t.create}<span>↗</span></button></div>
-          <div className="hero-note"><span className="note-icon">✳</span><span><b>Built on harambee.</b><br />Together, we make it possible.</span></div>
+    {screen === "dashboard" && <main className="content-page">
+      <div className="page-heading">
+        <div>
+          <div className="eyebrow">UMOJA · HOME &amp; EXPLORE</div>
+          <h1>{t.dashboard}<span className="heading-period">.</span></h1>
+          <p className="muted">{user ? `Karibu, ${user.name}. Manage your fundraisers and explore community stories.` : "Explore community fundraisers or sign in to start yours."}</p>
         </div>
-        <div className="hero-art" aria-label="A joyful community gathered together">
-          <div className="art-sun"></div><div className="art-label"><span>01 — 08</span><span>FOR EVERY MOMENT</span></div>
-          <div className="art-quote">“It takes a<br /><em>community.</em>”</div>
-          <div className="art-people"><span className="person person-a">●</span><span className="person person-b">●</span><span className="person person-c">●</span><span className="person person-d">●</span><span className="person person-e">●</span><span className="person person-f">●</span></div>
-          <div className="art-sticker">A little from<br />many, means<br /><b>a lot.</b></div>
+        <div className="heading-actions">
+          <button className="button button-green" onClick={() => navigate(user ? "/create" : "/signup")}>{t.start}<span>↗</span></button>
         </div>
-      </section>
-      <section className="trust-strip"><div><span className="strip-icon">♡</span><span><b>Made for community</b><small>For life's important moments</small></span></div><div><span className="strip-icon">⌁</span><span><b>Clear by design</b><small>Know what is pledged and paid</small></span></div><div><span className="strip-icon">✦</span><span><b>People-first always</b><small>Give in your own way</small></span></div></section>
-      <section className="discover-section" id="discover">
-        <div className="section-top"><div><div className="eyebrow">A REASON TO COME TOGETHER</div><h2>{t.active}<span className="heading-period">.</span></h2></div><button className="button button-outline" onClick={() => user ? navigate("/create") : (setAuthMode("register"), navigate("/signin"))}>{t.create}<span>↗</span></button></div>
-        <div className="filter-row" role="group" aria-label="Filter by celebration">{categories.map((category) => <button key={category} className={`filter-chip ${filter === category ? "selected" : ""}`} onClick={() => setFilter(category)}>{category}</button>)}</div>
-        {campaigns.length === 0 ? <div className="empty-community"><div className="empty-symbol">✳</div><div><h3>{t.noCampaigns}</h3><p>{t.noCampaignsSub}</p><button className="button button-green" onClick={() => user ? navigate("/create") : (setAuthMode("register"), navigate("/signin"))}>{t.start}<span>↗</span></button></div><div className="empty-side">YOUR<br />COMMUNITY<br />STARTS HERE</div></div> :
-          <div className="campaign-grid">{visibleCampaigns.map((campaign, index) => <CampaignCard key={campaign.id} campaign={campaign} index={index} t={t} onOpen={() => void openCampaign(campaign.id)} />)}
+      </div>
+      {user ? (
+        <Dashboard user={user} locale={locale} t={t} onCreate={() => navigate("/create")} onOpen={openCampaign} onVerifyOtp={() => navigate("/account")} onNotice={alertMessage} />
+      ) : (
+        <div className="verification-callout dashboard-guest-callout">
+          <span className="callout-symbol">✳</span>
+          <p>Sign in or create an account to launch and manage your own celebration or harambee fundraiser.</p>
+          <div className="guest-cta-actions">
+            <button className="button button-outline" onClick={() => navigate("/login")}>{t.login}</button>
+            <button className="button button-green" onClick={() => navigate("/signup")}>{t.register}</button>
+          </div>
+        </div>
+      )}
+      <section className="discover-section unified-discover" id="discover">
+        <div className="section-top">
+          <div><div className="eyebrow">A REASON TO COME TOGETHER</div><h2>{t.active}<span className="heading-period">.</span></h2></div>
+        </div>
+        <div className="filter-row" role="group" aria-label="Filter by cause or celebration">{filterCategories.map((category) => <button key={category} className={`filter-chip ${filter === category ? "selected" : ""}`} onClick={() => setFilter(category)}>{getCategoryLabel(category, locale)}</button>)}</div>
+        {campaigns.length === 0 ? <div className="empty-community"><div className="empty-symbol">✳</div><div><h3>{t.noCampaigns}</h3><p>{t.noCampaignsSub}</p><button className="button button-green" onClick={() => navigate(user ? "/create" : "/signup")}>{t.start}<span>↗</span></button></div><div className="empty-side">YOUR<br />COMMUNITY<br />STARTS HERE</div></div> :
+          <div className="campaign-grid">{visibleCampaigns.map((campaign, index) => <CampaignCard key={campaign.id} campaign={campaign} index={index} locale={locale} t={t} onOpen={() => void openCampaign(campaign.id)} />)}
             {visibleCampaigns.length === 0 && <div className="empty-filter">{t.empty}</div>}</div>}
       </section>
-      <section className="closing-band"><div className="closing-star">✳</div><div><div className="eyebrow">UMOJA MEANS TOGETHER</div><h2>{t.learn}<br /><em>And that's everything.</em></h2></div><button className="button button-cream" onClick={() => user ? navigate("/create") : (setAuthMode("register"), navigate("/signin"))}>{t.start}<span>↗</span></button></section>
     </main>}
 
-    {screen === "signin" && <main className="form-page"><div className="form-aside"><div className="eyebrow">A COMMUNITY IS WAITING</div><h1>{authMode === "login" ? t.loginTitle : t.registerTitle}<em>.</em></h1><p>Bring people together around the moments that matter.</p><div className="aside-scribble">pamoja<br /><span>together</span></div></div><form className="panel-form" onSubmit={(e) => void submitAuth(e)}><h2>{authMode === "login" ? t.loginTitle : t.registerTitle}</h2><p className="muted">Your account is yours. Your community is welcome.</p>
-      {authMode === "register" && <label>{t.name}<input name="name" required minLength={2} maxLength={100} autoComplete="name" /></label>}
-      <label>{t.email}<input name="email" type="email" placeholder={t.emailPlaceholder} required autoComplete="email" /></label>
-      {authMode === "register" && <label>Phone number (optional)<input name="phone" type="tel" autoComplete="tel" placeholder="+254…" /></label>}
-      {authMode === "register" && <label>Gender (optional)<select name="gender" defaultValue=""><option value="">Prefer not to say</option><option value="woman">Woman</option><option value="man">Man</option><option value="non_binary">Non-binary</option><option value="self_described">Self-described</option></select></label>}
-      <label>{t.password}<input name="password" type="password" required minLength={authMode === "register" ? 12 : 1} autoComplete={authMode === "register" ? "new-password" : "current-password"} /></label>
-      <button className="button button-green full-width" disabled={busy}>{busy ? "…" : authMode === "login" ? t.login : t.register}<span>↗</span></button>
-      <p className="form-switch">{authMode === "login" ? "New to Umoja?" : "Already have an account?"} <button type="button" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>{authMode === "login" ? t.register : t.login}</button></p>
-      <p className="privacy-note">By continuing, you agree to treat every community with dignity. We never ask for identity document images.</p>
-    </form></main>}
-
-    {screen === "dashboard" && <main className="content-page"><div className="page-heading"><div><div className="eyebrow">YOUR UMOJA SPACE</div><h1>{t.dashboard}<span className="heading-period">.</span></h1><p className="muted">{user ? `Karibu, ${user.name}.` : "Sign in to manage your fundraisers."}</p></div><div className="heading-actions">{user && <button className="button button-outline" onClick={() => void logout()}>{t.signOut}</button>}<button className="button button-green" onClick={() => user ? navigate("/create") : (setAuthMode("login"), navigate("/signin"))}>{t.start}<span>↗</span></button></div></div>
-      {!user ? <div className="empty-state"><h2>Sign in to see your fundraisers.</h2><button className="button button-green" onClick={() => { setAuthMode("login"); navigate("/signin"); }}>{t.signIn}</button></div> :
-        <Dashboard user={user} onCreate={() => navigate("/create")} onOpen={openCampaign} onNotice={alertMessage} />}
+    {screen === "login" && <main className="form-page">
+      <div className="form-aside">
+        <div className="eyebrow">A COMMUNITY IS WAITING</div>
+        <h1>{t.loginTitle}<em>.</em></h1>
+        <p>Sign in privately to manage your celebrations and harambees.</p>
+        <div className="aside-scribble">pamoja<br /><span>together</span></div>
+      </div>
+      <form className="panel-form" onSubmit={(e) => void submitAuth(e, "login")}>
+        <h2>{t.loginTitle}</h2>
+        <p className="muted">Your account stays private. Personal details are never visible publicly.</p>
+        <label>{t.email}<input name="email" type="email" placeholder={t.emailPlaceholder} required autoComplete="email" /></label>
+        <label>{t.password}<input name="password" type="password" required minLength={1} autoComplete="current-password" /></label>
+        <button className="button button-green full-width" disabled={busy}>{busy ? "…" : t.login}<span>↗</span></button>
+        <p className="form-switch">New to Umoja? <button type="button" onClick={() => navigate("/signup")}>{t.register}</button></p>
+        <p className="privacy-note">Personal emails, phone numbers, and identities are never exposed on public Umoja pages.</p>
+      </form>
     </main>}
 
-    {screen === "create" && <main className="content-page narrow-page"><button className="back-link" onClick={() => navigate("/dashboard")}>← {t.dashboard}</button><div className="eyebrow">A GOOD THING STARTS HERE</div><h1>{t.createTitle}<span className="heading-period">.</span></h1><p className="muted">Share your occasion, set a clear goal, and invite your people in.</p>
-      {!user ? <div className="verification-callout"><b>Sign in first</b><p>Create an organizer account to save your fundraiser.</p><button className="button button-green" onClick={() => { setAuthMode("register"); navigate("/signin"); }}>{t.register}<span>↗</span></button></div> :
+    {screen === "signup" && <main className="form-page">
+      <div className="form-aside">
+        <div className="eyebrow">A COMMUNITY IS WAITING</div>
+        <h1>{t.registerTitle}<em>.</em></h1>
+        <p>Join Umoja under clear Kenyan celebration, Paystack compliance, and personal privacy rules.</p>
+        <div className="aside-scribble">pamoja<br /><span>together</span></div>
+      </div>
+      <form className="panel-form signup-form" onSubmit={(e) => void submitAuth(e, "signup")}>
+        <h2>{t.registerTitle}</h2>
+        <p className="muted">Your account is private. Your personal data stays hidden from public views.</p>
+        <label>{t.name}<input name="name" required minLength={2} maxLength={100} autoComplete="name" /></label>
+        <label>{t.email}<input name="email" type="email" placeholder={t.emailPlaceholder} required autoComplete="email" /></label>
+        <label>Phone number (optional)<input name="phone" type="tel" autoComplete="tel" placeholder="+254…" /></label>
+        <label>Gender (optional)<select name="gender" defaultValue=""><option value="">Prefer not to say</option><option value="woman">Woman</option><option value="man">Man</option><option value="non_binary">Non-binary</option><option value="self_described">Self-described</option></select></label>
+        <label>{t.password}<input name="password" type="password" required minLength={12} autoComplete="new-password" /></label>
+        <div className="rules-embed-label"><span>{t.umojaRules}</span><small>v{UMOJA_RULES_VERSION}</small></div>
+        <div className="rules-scroll-box" tabIndex={0} aria-label={t.rulesTitle}>
+          <RulesAgreementList locale={locale} />
+        </div>
+        <label className="checkbox-line rules-accept-line">
+          <input type="checkbox" checked={acceptedRules} onChange={(e) => setAcceptedRules(e.target.checked)} required />
+          <span>{t.agreeRulesLabel}</span>
+        </label>
+        <button className="button button-green full-width" disabled={busy || !acceptedRules}>{busy ? "…" : t.register}<span>↗</span></button>
+        <p className="form-switch">Already have an account? <button type="button" onClick={() => navigate("/login")}>{t.login}</button></p>
+        <p className="privacy-note">We never ask for identity document images on Umoja, and no personal data is visible publicly.</p>
+      </form>
+    </main>}
+
+    {screen === "payouts" && <PayoutsPage user={user} locale={locale} t={t} onNavigate={navigate} onUserUpdated={setUser} onNotice={alertMessage} />}
+
+    {screen === "settings" && <SettingsPage user={user} locale={locale} defaultAnonymous={defaultAnonymousPref} t={t} onLocaleChange={setLocale} onDefaultAnonymousChange={(val) => {
+      setDefaultAnonymousPref(val);
+      if (user) void api<{ user: User }>("/api/account", { method: "PATCH", body: JSON.stringify({ defaultAnonymous: val }) }).then((r) => setUser(r.user)).catch((e) => alertMessage(e.message, true));
+    }} onNotice={alertMessage} />}
+
+    {screen === "account" && <MyAccountPage user={user} devOtpPreview={devOtpPreview} onDevOtpPreview={setDevOtpPreview} t={t} onNavigate={navigate} onUserUpdated={setUser} onLogout={logout} onNotice={alertMessage} />}
+
+    {screen === "create" && <main className="content-page narrow-page"><button className="back-link" onClick={() => navigate("/")}>← {t.dashboard}</button><div className="eyebrow">A GOOD THING STARTS HERE</div><h1>{t.createTitle}<span className="heading-period">.</span></h1><p className="muted">Share your occasion, set a clear goal, and invite your people in.</p>
+      {!user ? <div className="verification-callout"><b>Sign in first</b><p>Create an organizer account and agree to Umoja rules to save your fundraiser.</p><button className="button button-green" onClick={() => navigate("/signup")}>{t.register}<span>↗</span></button></div> :
         <form className="create-form" onSubmit={(e) => void submitCreate(e)}>
           <div className="form-section-label"><span>01</span> YOUR STORY</div>
           <label>{t.title}<input name="title" required minLength={5} maxLength={120} placeholder="e.g. Celebrating Amina & Brian" /></label>
-          <div className="field-pair"><label>{t.category}<select name="category" required>{categories.slice(1).map((cat) => <option key={cat} value={cat}>{cat}</option>)}</select></label><label>{t.target}<div className="input-prefix"><span>KES</span><input name="targetMinor" type="number" min="1" step="1" required placeholder="250,000" /></div></label></div>
+          <div className="field-pair"><CategorySelectFields locale={locale} t={t} category={createCategory} customCategory={createCustomCategory} onCategoryChange={setCreateCategory} onCustomCategoryChange={setCreateCustomCategory} /><label>{t.target}<div className="input-prefix"><span>KES</span><input name="targetMinor" type="number" min="1" step="1" required placeholder="250,000" /></div></label></div>
           <label>{t.description}<textarea name="description" required minLength={20} maxLength={5000} rows={5} placeholder="Tell people who this is for and why this moment matters…" /></label>
           <div className="form-section-label"><span>02</span> THE DETAILS</div>
           <div className="field-pair"><label>{t.eventDate}<input name="eventDate" type="date" /></label><label>{t.endDate}<input name="endsOn" type="date" min={new Date().toISOString().slice(0, 10)} required /></label></div>
           <label>{t.location}<input name="eventLocation" maxLength={200} placeholder="Town, county" /></label>
           <label>{t.cover}<input name="coverImage" type="url" placeholder="https://…" /></label>
-          <label>Custom celebration name (optional)<input name="customCategory" maxLength={80} placeholder="Name your celebration" /></label>
           <label>{t.recipient}<input name="recipientName" required minLength={2} maxLength={120} placeholder="Person, family or group" /></label>
           <div className="form-section-label"><span>03</span> SHARE WITH YOUR COMMUNITY</div>
           <fieldset><legend>{t.visibility}</legend><label className="radio-line"><input type="radio" name="access" value="public" defaultChecked />{t.public}</label><label className="radio-line"><input type="radio" name="access" value="unlisted" />{t.unlisted}</label></fieldset>
@@ -245,37 +386,110 @@ function App() {
         </form>}
     </main>}
 
-    {screen === "about" && <main className="content-page about-page">
-      <div className="eyebrow">ROOTED IN COMMUNITY</div>
-      <h1>About Umoja<span className="heading-period">.</span></h1>
-      <p className="about-intro">Umoja brings people together around life's important moments. We make it easier for communities to share stories, offer support, and celebrate together.</p>
+    {screen === "support" && <main className="content-page about-page">
+      <div className="eyebrow">WE'RE HERE TO HELP</div>
+      <h1>{t.supportHelp}<span className="heading-period">.</span></h1>
+      <p className="about-intro">Umoja brings people together around Kenyan celebrations and harambees while keeping personal data private and preparing Paystack Kenya–compliant payouts.</p>
       <section className="about-contact" aria-labelledby="contact-heading">
-        <div><div className="eyebrow">WE'RE HERE TO HELP</div><h2 id="contact-heading">Get in touch</h2><p className="muted">Have a question or want to reach our team? Contact us by email or WhatsApp.</p></div>
+        <div><div className="eyebrow">DIRECT SUPPORT</div><h2 id="contact-heading">Get in touch</h2><p className="muted">Have a question, payout inquiry, or moderation concern? Reach our team by email or WhatsApp.</p></div>
         <div className="contact-options">
           <a className="contact-option" href="mailto:omariba336@gmail.com"><span aria-hidden="true">✉</span><span><small>Email us</small><b>omariba336@gmail.com</b></span><span aria-hidden="true">↗</span></a>
           <a className="contact-option" href="https://wa.me/254142286012" target="_blank" rel="noreferrer"><span aria-hidden="true">◉</span><span><small>WhatsApp us</small><b>0142286012</b></span><span aria-hidden="true">↗</span></a>
         </div>
       </section>
+      <section className="faq-section">
+        <div className="eyebrow">HOW UMOJA WORKS</div>
+        <h2>Frequently asked questions</h2>
+        <div className="faq-list">
+          <article className="faq-item"><h3>How do pledges differ from paid contributions?</h3><p>Pledges are non-payment commitments tracked separately for the organizer. Only verified Paystack checkout payments count toward money raised.</p></article>
+          <article className="faq-item"><h3>When will Paystack Kenya live payments open?</h3><p>Live checkout and payouts remain gated until Paystack Kenya/KES merchant onboarding and direct-to-organizer payout eligibility are verified. Umoja never holds or pools campaign funds.</p></article>
+          <article className="faq-item"><h3>Who can see my personal account details?</h3><p>Only you, inside your signed-in My account screen. Public campaign pages and APIs hide organizer IDs, emails, phone numbers, and beneficiary personal names.</p></article>
+        </div>
+      </section>
+      <section className="rules-card">
+        <div className="eyebrow">UMOJA RULES · v{UMOJA_RULES_VERSION}</div>
+        <h2>{t.rulesTitle}</h2>
+        <RulesAgreementList locale={locale} />
+      </section>
     </main>}
 
-    {screen === "campaign" && selected && <CampaignDetail campaign={selected} viewer={user} t={t} onBack={() => navigate("/")} onRefresh={() => void api<{ campaign: Campaign }>(`/api/campaigns/${selected.id}`).then((r) => setSelected(r.campaign)).catch(() => undefined)} onNotice={alertMessage} />}
-    <footer><a className="brand footer-brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }}><span className="brand-mark">u</span><span>umoja</span></a><span>Rooted in community. Made for everyone.</span><div><a href="#discover" onClick={(e) => { e.preventDefault(); navigate("/#discover"); window.setTimeout(() => document.getElementById("discover")?.scrollIntoView({ behavior: "smooth" }), 0); }}>Explore</a><button className="footer-link" onClick={() => navigate("/about")}>About &amp; contact</button><span>© Umoja 2026</span></div></footer>
+    {screen === "campaign" && selected && <CampaignDetail campaign={selected} viewer={user} defaultAnonymous={defaultAnonymousPref} locale={locale} t={t} onBack={() => navigate("/")} onRefresh={() => void api<{ campaign: Campaign }>(`/api/campaigns/${selected.id}`).then((r) => setSelected(r.campaign)).catch(() => undefined)} onNotice={alertMessage} />}
+    <footer><a className="brand footer-brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }}><span className="brand-mark">u</span><span>umoja</span></a><span>Rooted in community. Made for everyone.</span><div><button className="footer-link" onClick={() => navigate("/support")}>{t.supportHelp}</button><span>© Umoja 2026</span></div></footer>
     <nav className="mobile-nav" aria-label="Mobile navigation">
-      <button onClick={() => navigate("/")} className={screen === "home" && window.location.hash !== "#discover" ? "mobile-active" : ""}><span aria-hidden="true">⌂</span>Home</button>
-      <button onClick={() => { navigate("/#discover"); window.setTimeout(() => document.getElementById("discover")?.scrollIntoView({ behavior: "smooth" }), 0); }} className={screen === "home" && window.location.hash === "#discover" ? "mobile-active" : ""}><span aria-hidden="true">⌕</span>Explore</button>
-      <button onClick={() => user ? navigate("/dashboard") : (setAuthMode("login"), navigate("/signin"))} className={screen === "dashboard" || screen === "signin" ? "mobile-active" : ""}><span aria-hidden="true">◉</span>My account</button>
+      <button onClick={() => navigate("/")} className={screen === "dashboard" ? "mobile-active" : ""}><span aria-hidden="true">⌂</span>{t.dashboard}</button>
+      <button onClick={() => navigate("/payouts")} className={screen === "payouts" ? "mobile-active" : ""}><span aria-hidden="true">⌁</span>{t.payouts}</button>
+      <button onClick={() => navigate("/account")} className={screen === "account" || screen === "login" || screen === "signup" ? "mobile-active" : ""}><span aria-hidden="true">◉</span>{t.myAccount}</button>
     </nav>
   </div>;
 }
 
-function CampaignCard({ campaign, index, t, onOpen }: { campaign: Campaign; index: number; t: typeof copy.en; onOpen: () => void }) {
+function RulesAgreementList({ locale }: { locale: Locale }) {
+  return <div className="rules-sections">
+    {UMOJA_RULE_SECTIONS.map((section) => (
+      <section className="rules-section-block" key={section.id}>
+        <h3>{section.title[locale]}</h3>
+        <ul>
+          {section.items.map((item, idx) => <li key={idx}>{item[locale]}</li>)}
+        </ul>
+      </section>
+    ))}
+  </div>;
+}
+
+function CategorySelectFields({
+  locale, t, category, customCategory, onCategoryChange, onCustomCategoryChange,
+}: {
+  locale: Locale; t: typeof copy.en; category: string; customCategory: string;
+  onCategoryChange: (value: string) => void; onCustomCategoryChange: (value: string) => void;
+}) {
+  return <>
+    <label>{t.category}
+      <select
+        name="category"
+        value={category}
+        onChange={(e) => {
+          const next = e.target.value;
+          onCategoryChange(next);
+          if (next !== "Other") onCustomCategoryChange("");
+        }}
+        required
+      >
+        <option value="" disabled>{t.selectCategory}</option>
+        {CATEGORY_GROUPS.map((group) => (
+          <optgroup key={group.label.en} label={group.label[locale]}>
+            {group.categories.map((cat) => (
+              <option key={cat} value={cat}>{getCategoryLabel(cat, locale)}</option>
+            ))}
+          </optgroup>
+        ))}
+        <option value="Other">{getCategoryLabel("Other", locale)}</option>
+      </select>
+    </label>
+    {category === "Other" && (
+      <label>{t.customCategoryLabel}
+        <input
+          name="customCategory"
+          value={customCategory}
+          onChange={(e) => onCustomCategoryChange(e.target.value)}
+          required
+          minLength={2}
+          maxLength={80}
+          placeholder={t.customCategoryPlaceholder}
+        />
+      </label>
+    )}
+  </>;
+}
+
+function CampaignCard({ campaign, index, locale, t, onOpen }: { campaign: Campaign; index: number; locale: Locale; t: typeof copy.en; onOpen: () => void }) {
   const percent = Math.min(100, Math.round(campaign.raisedMinor / campaign.targetMinor * 100));
+  const categoryLabel = getCategoryLabel(campaign.category, locale, campaign.customCategory);
   return <article className={`campaign-card card-${index % 3}`} onClick={onOpen} tabIndex={0} onKeyDown={(e) => e.key === "Enter" && onOpen()}>
     <div className="card-image" style={campaign.coverImage ? { backgroundImage: `url("${campaign.coverImage}")` } : undefined}>
-      {!campaign.coverImage && <div className={`card-art card-art-${index % 3}`}><span className="card-art-shape">✳</span><span className="card-art-type">{campaign.category.toUpperCase()}</span></div>}
-      <span className="category-tag">{campaign.category}</span><button className="card-arrow" aria-label={`Open ${campaign.title}`}>↗</button>
+      {!campaign.coverImage && <div className={`card-art card-art-${index % 3}`}><span className="card-art-shape">✳</span><span className="card-art-type">{categoryLabel.toUpperCase()}</span></div>}
+      <span className="category-tag">{categoryLabel}</span><button className="card-arrow" aria-label={`Open ${campaign.title}`}>↗</button>
     </div>
-    <div className="card-body"><div className="organizer-line"><span className="organizer-dot">{campaign.recipientName.slice(0, 1).toUpperCase()}</span><span>For {campaign.recipientName}</span><span className="verified-mini">✦</span></div><h3>{campaign.title}</h3><p className="card-description">{campaign.description}</p>
+    <div className="card-body"><div className="organizer-line"><span className="organizer-dot" aria-hidden="true">✳</span><span>{t.privateBeneficiary}</span><span className="verified-mini">✦</span></div><h3>{campaign.title}</h3><p className="card-description">{campaign.description}</p>
       <div className="progress-meta"><b>{money(campaign.raisedMinor)}</b><span>{t.raised}</span><span className="progress-goal">{t.goal} {money(campaign.targetMinor)}</span></div><div className="progress-track"><span style={{ width: `${percent}%` }} /></div>
       {campaign.pledgedMinor > 0 && <div className="pledged-summary">{money(campaign.pledgedMinor)} pledged separately · not included in amount raised</div>}
       <div className="card-bottom"><span><b>{percent}%</b> {t.goal}</span><span>{campaign.contributionCount} {t.supporters}</span><span>Until {dateLabel(campaign.endsOn)}</span></div>
@@ -283,19 +497,313 @@ function CampaignCard({ campaign, index, t, onOpen }: { campaign: Campaign; inde
   </article>;
 }
 
-function Dashboard({ user, onCreate, onOpen, onNotice }: { user: User; onCreate: () => void; onOpen: (id: string) => void; onNotice: (message: string, isError?: boolean) => void }) {
+function Dashboard({ user, locale, onCreate, onOpen, onVerifyOtp, onNotice }: { user: User; locale: Locale; t: typeof copy.en; onCreate: () => void; onOpen: (id: string) => void; onVerifyOtp: () => void; onNotice: (message: string, isError?: boolean) => void }) {
   const [items, setItems] = useState<Campaign[]>([]);
   const [verified, setVerified] = useState(false);
   const [loading, setLoading] = useState(true);
   useEffect(() => { api<{ campaigns: Campaign[]; verified: boolean }>("/api/dashboard/campaigns").then((r) => { setItems(r.campaigns); setVerified(r.verified); }).catch((e) => onNotice(e.message, true)).finally(() => setLoading(false)); }, []);
   return <div className="dashboard-body">
-    <div className="dashboard-welcome"><div className="welcome-avatar">{user.name.slice(0, 1).toUpperCase()}</div><div><b>Welcome to your community space</b><span>{user.email}</span></div><span className="verification-state">○ Contact verification pending</span></div>
-    {!verified && <div className="verification-callout"><span className="callout-symbol">!</span><p>Verify your email and phone before publishing. Delivery of verification codes is not connected yet. You can save drafts in the meantime.</p></div>}
-    <div className="dashboard-section-heading"><div><h2>Your fundraisers</h2><p className="muted">Pledges and payments are shown separately.</p></div><button className="button button-green" onClick={onCreate}>＋ Start a fundraiser</button></div>
-    {loading ? <p className="muted">Loading your fundraisers…</p> : items.length ? <div className="dashboard-list">{items.map((c) => <button className="dashboard-row" key={c.id} onClick={() => onOpen(c.id)}><span className="row-category">{c.category.slice(0, 1)}</span><span className="row-title"><b>{c.title}</b><small>Ends {dateLabel(c.endsOn)} · {c.access === "unlisted" ? "Unlisted" : "Public"}</small></span><span className={`status-pill status-${c.status}`}>{c.status}</span><span className="row-raised">{money(c.raisedMinor)}<small>confirmed paid</small>{c.pledgedMinor > 0 && <small>{money(c.pledgedMinor)} pledged separately</small>}</span><span>↗</span></button>)}</div> :
+    {!verified && <div className="verification-callout dashboard-guest-callout"><span className="callout-symbol">!</span><p>{user.emailVerified ? "Email verified via OTP. Phone verification is still pending before publishing." : "Verify your email via 6-digit OTP to complete email verification."}</p>{!user.emailVerified && <button className="button button-outline" onClick={onVerifyOtp}>Verify email OTP</button>}</div>}
+    <div className="dashboard-section-heading"><div><h2>Your fundraisers</h2><p className="muted">Pledges and confirmed payments are shown separately.</p></div><button className="button button-outline" onClick={onCreate}>＋ Start a fundraiser</button></div>
+    {loading ? <p className="muted">Loading your fundraisers…</p> : items.length ? <div className="dashboard-list">{items.map((c) => <button className="dashboard-row" key={c.id} onClick={() => onOpen(c.id)}><span className="row-category">{getCategoryLabel(c.category, locale, c.customCategory).slice(0, 1).toUpperCase()}</span><span className="row-title"><b>{c.title}</b><small>Ends {dateLabel(c.endsOn)} · {c.access === "unlisted" ? "Unlisted" : "Public"}</small></span><span className={`status-pill status-${c.status}`}>{c.status}</span><span className="row-raised">{money(c.raisedMinor)}<small>confirmed paid</small>{c.pledgedMinor > 0 && <small>{money(c.pledgedMinor)} pledged separately</small>}</span><span>↗</span></button>)}</div> :
       <div className="empty-state"><div className="empty-symbol">✳</div><h2>Your first fundraiser starts with a story.</h2><p>Bring your people together around a moment that matters.</p><button className="button button-green" onClick={onCreate}>Create a fundraiser<span>↗</span></button></div>}
-    {user.roles.includes("admin") && <AdminTools onNotice={onNotice} />}
   </div>;
+}
+
+function MyAccountPage({
+  user, devOtpPreview, onDevOtpPreview, t, onNavigate, onUserUpdated, onLogout, onNotice,
+}: {
+  user: User | null; devOtpPreview: string; onDevOtpPreview: (code: string) => void; t: typeof copy.en; onNavigate: (to: string) => void;
+  onUserUpdated: (user: User) => void; onLogout: () => Promise<void>; onNotice: (message: string, isError?: boolean) => void;
+}) {
+  const [name, setName] = useState(user?.name ?? "");
+  const [phone, setPhone] = useState(user?.phone ?? "");
+  const [gender, setGender] = useState(user?.gender ?? "");
+  const [otpCode, setOtpCode] = useState("");
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setName(user?.name ?? "");
+    setPhone(user?.phone ?? "");
+    setGender(user?.gender ?? "");
+  }, [user]);
+
+  const sendOtp = async () => {
+    setOtpBusy(true);
+    try {
+      const response = await api<{ ok: boolean; alreadyVerified?: boolean; devCode?: string; message: string }>("/api/auth/otp/send", { method: "POST" });
+      onDevOtpPreview(response.devCode ?? "");
+      onNotice(response.message);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : "Could not send OTP code.", true);
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const verifyOtp = async (event: FormEvent) => {
+    event.preventDefault();
+    setOtpBusy(true);
+    try {
+      const response = await api<{ ok: boolean; user: User; message: string }>("/api/auth/otp/verify", {
+        method: "POST",
+        body: JSON.stringify({ code: otpCode.trim() }),
+      });
+      onUserUpdated(response.user);
+      onDevOtpPreview("");
+      setOtpCode("");
+      onNotice(response.message);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : "Could not verify OTP code.", true);
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const saveAccount = async (event: FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      const response = await api<{ user: User }>("/api/account", {
+        method: "PATCH",
+        body: JSON.stringify({ name, phone, gender }),
+      });
+      onUserUpdated(response.user);
+      onNotice("Account details updated.");
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : "Could not update account details.", true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!user) {
+    return <main className="content-page narrow-page">
+      <div className="eyebrow">PRIVATE TO ACCOUNT CREATOR</div>
+      <h1>{t.myAccount}<span className="heading-period">.</span></h1>
+      <div className="empty-state">
+        <div className="empty-symbol">✳</div>
+        <h2>Sign in to view your account details.</h2>
+        <p>Every personal detail here is private and visible only to you when signed in.</p>
+        <div className="guest-cta-actions" style={{ justifyContent: "center", marginTop: 18 }}>
+          <button className="button button-outline" onClick={() => onNavigate("/login")}>{t.login}</button>
+          <button className="button button-green" onClick={() => onNavigate("/signup")}>{t.register}</button>
+        </div>
+      </div>
+    </main>;
+  }
+
+  return <main className="content-page narrow-page">
+    <div className="page-heading">
+      <div>
+        <div className="eyebrow">VISIBLE ONLY TO YOU</div>
+        <h1>{t.myAccount}<span className="heading-period">.</span></h1>
+        <p className="muted">Your full profile details are private to your session and hidden from public views.</p>
+      </div>
+      <div className="heading-actions">
+        <button className="button button-outline" onClick={() => void onLogout()}>{t.signOut}</button>
+      </div>
+    </div>
+
+    <div className="account-details-grid">
+      <div className="account-detail-item"><small>Full name</small><b>{user.name}</b></div>
+      <div className="account-detail-item"><small>Email address</small><b>{user.email}</b><span>{user.emailVerified ? "Verified" : "Verification pending"}</span></div>
+      <div className="account-detail-item"><small>Phone number</small><b>{user.phone || "Not set"}</b><span>{user.phoneVerified ? "Verified" : "Verification pending"}</span></div>
+      <div className="account-detail-item"><small>Gender</small><b>{user.gender || "Prefer not to say"}</b></div>
+      <div className="account-detail-item"><small>Account roles</small><b>{user.roles.join(", ")}</b></div>
+      <div className="account-detail-item"><small>Umoja rules accepted</small><b>{user.acceptedRulesVersion ? `v${user.acceptedRulesVersion}` : "Accepted"}</b><span>{user.acceptedRulesAt ? dateLabel(user.acceptedRulesAt) : "Recorded"}</span></div>
+      <div className="account-detail-item"><small>Default giving privacy</small><b>{user.defaultAnonymous ?? true ? "Anonymous by default" : "Display name enabled"}</b></div>
+      <div className="account-detail-item"><small>Paystack payout preference</small><b>{user.payoutMethod ? `${user.payoutMethod.channel.toUpperCase()} (${user.payoutMethod.settlementCurrency})` : "Not configured yet"}</b></div>
+    </div>
+
+    {!user.emailVerified && (
+      <section className="create-form otp-box" aria-label="Email OTP verification">
+        <div className="form-section-label"><span>OTP</span> VERIFY YOUR EMAIL ({user.email})</div>
+        <p className="muted">Enter the 6-digit verification code sent to your email address, or send a fresh code below.</p>
+        {devOtpPreview && (
+          <div className="verification-callout">
+            <span className="callout-symbol">i</span>
+            <p><b>Dev preview OTP</b> (add your Gmail App Password to <code>SMTP_PASS</code> in <code>.env</code> for live inbox delivery): <b>{devOtpPreview}</b></p>
+          </div>
+        )}
+        <form className="otp-form-row" onSubmit={(e) => void verifyOtp(e)}>
+          <input
+            value={otpCode}
+            onChange={(e) => setOtpCode(e.target.value)}
+            placeholder="6-digit OTP code"
+            inputMode="numeric"
+            pattern="[0-9]{6}"
+            maxLength={6}
+            required
+          />
+          <button type="submit" className="button button-green" disabled={otpBusy}>{otpBusy ? "Checking…" : "Verify OTP"}</button>
+          <button type="button" className="button button-outline" disabled={otpBusy} onClick={() => void sendOtp()}>Resend OTP</button>
+        </form>
+      </section>
+    )}
+
+    <form className="create-form" onSubmit={(e) => void saveAccount(e)}>
+      <div className="form-section-label"><span>01</span> EDIT YOUR ACCOUNT DETAILS</div>
+      <label>{t.name}<input value={name} onChange={(e) => setName(e.target.value)} required minLength={2} maxLength={100} /></label>
+      <div className="field-pair">
+        <label>Phone number (optional)<input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+254…" /></label>
+        <label>Gender (optional)
+          <select value={gender} onChange={(e) => setGender(e.target.value)}>
+            <option value="">Prefer not to say</option>
+            <option value="woman">Woman</option>
+            <option value="man">Man</option>
+            <option value="non_binary">Non-binary</option>
+            <option value="self_described">Self-described</option>
+          </select>
+        </label>
+      </div>
+      <button className="button button-green" disabled={saving}>{saving ? "Saving…" : "Save account details"}<span>↗</span></button>
+    </form>
+
+    {user.roles.includes("admin") && <AdminTools onNotice={onNotice} />}
+  </main>;
+}
+
+function PayoutsPage({
+  user, t, onNavigate, onUserUpdated, onNotice,
+}: {
+  user: User | null; locale: Locale; t: typeof copy.en; onNavigate: (to: string) => void;
+  onUserUpdated: (user: User) => void; onNotice: (message: string, isError?: boolean) => void;
+}) {
+  const [items, setItems] = useState<Campaign[]>([]);
+  const [loading, setLoading] = useState(Boolean(user));
+  const [channel, setChannel] = useState<PayoutChannel>(user?.payoutMethod?.channel ?? "mpesa");
+  const [accountLabel, setAccountLabel] = useState(user?.payoutMethod?.accountLabel ?? "");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setChannel(user?.payoutMethod?.channel ?? "mpesa");
+    setAccountLabel(user?.payoutMethod?.accountLabel ?? "");
+    if (!user) { setLoading(false); return; }
+    setLoading(true);
+    api<{ campaigns: Campaign[] }>("/api/dashboard/campaigns")
+      .then((r) => setItems(r.campaigns))
+      .catch((e) => onNotice(e.message, true))
+      .finally(() => setLoading(false));
+  }, [user]);
+
+  const totalPaid = useMemo(() => items.reduce((sum, item) => sum + item.raisedMinor, 0), [items]);
+  const totalPledged = useMemo(() => items.reduce((sum, item) => sum + item.pledgedMinor, 0), [items]);
+
+  const savePayoutPreference = async (event: FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      const response = await api<{ user: User }>("/api/payout-preferences", {
+        method: "PATCH",
+        body: JSON.stringify({ channel, accountLabel }),
+      });
+      onUserUpdated(response.user);
+      onNotice("Paystack payout preference saved for onboarding preview.");
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : "Could not save payout preference.", true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!user) {
+    return <main className="content-page narrow-page">
+      <div className="eyebrow">PAYSTACK KENYA · KES</div>
+      <h1>{t.payouts}<span className="heading-period">.</span></h1>
+      <div className="empty-state">
+        <h2>Sign in to manage payouts &amp; Paystack onboarding.</h2>
+        <p>Direct-to-organizer Paystack payouts are private to each organizer account.</p>
+        <div className="guest-cta-actions" style={{ justifyContent: "center", marginTop: 18 }}>
+          <button className="button button-outline" onClick={() => onNavigate("/login")}>{t.login}</button>
+          <button className="button button-green" onClick={() => onNavigate("/signup")}>{t.register}</button>
+        </div>
+      </div>
+    </main>;
+  }
+
+  return <main className="content-page narrow-page">
+    <div className="eyebrow">PAYSTACK KENYA · DIRECT PAYOUTS</div>
+    <h1>{t.payouts}<span className="heading-period">.</span></h1>
+    <p className="muted">Umoja does not hold or pool funds. Verified organizers settle directly through Paystack Kenya in KES.</p>
+
+    <div className="verification-callout">
+      <span className="callout-symbol">i</span>
+      <p><b>Launch gate status:</b> Live Paystack Kenya payouts are paused pending merchant/subaccount verification. KYC documents are submitted only to Paystack during live onboarding—never upload ID documents to Umoja.</p>
+    </div>
+
+    <div className="payout-summary-grid">
+      <div className="payout-status-card"><small>Confirmed paid (KES)</small><b>{money(totalPaid)}</b><span>Eligible once Paystack Kenya is active</span></div>
+      <div className="payout-status-card"><small>Pledged separately (KES)</small><b>{money(totalPledged)}</b><span>Non-payment commitments only</span></div>
+      <div className="payout-status-card"><small>Contact verification</small><b>{user.emailVerified && user.phoneVerified ? "Verified" : "Pending"}</b><span>Required before publishing or payouts</span></div>
+    </div>
+
+    <form className="create-form" onSubmit={(e) => void savePayoutPreference(e)}>
+      <div className="form-section-label"><span>01</span> PAYSTACK ONBOARDING PREVIEW &amp; PAYMENT METHODS</div>
+      <p className="muted">Choose your preferred Kenyan KES settlement channel for when Paystack organizer onboarding opens. Do not enter sensitive PINs or ID numbers.</p>
+      <label>Preferred Paystack settlement channel
+        <select value={channel} onChange={(e) => setChannel(e.target.value as PayoutChannel)}>
+          <option value="mpesa">M-Pesa mobile money (KES)</option>
+          <option value="bank">Kenyan bank transfer (KES)</option>
+          <option value="card_subaccount">Paystack Subaccount / Card settlement</option>
+        </select>
+      </label>
+      <label>Settlement label / reference (optional, kept private)
+        <input value={accountLabel} onChange={(e) => setAccountLabel(e.target.value)} maxLength={80} placeholder="e.g. Family M-Pesa committee or Chama bank label" />
+      </label>
+      <button className="button button-green" disabled={saving}>{saving ? "Saving…" : "Save Paystack preference"}<span>↗</span></button>
+      {user.payoutMethod && <p className="privacy-note">Saved preference: <b>{user.payoutMethod.channel}</b> ({user.payoutMethod.settlementCurrency}) · updated {dateLabel(user.payoutMethod.updatedAt)}.</p>}
+    </form>
+
+    <section className="detail-section">
+      <h2>Fundraiser payout ledger</h2>
+      {loading ? <p className="muted">Loading ledger…</p> : items.length ? (
+        <div className="dashboard-list">
+          {items.map((c) => (
+            <div className="dashboard-row" key={c.id}>
+              <span className="row-title"><b>{c.title}</b><small>{c.status} · Ends {dateLabel(c.endsOn)}</small></span>
+              <span className="row-raised">{money(c.raisedMinor)}<small>{money(c.pledgedMinor)} pledged</small></span>
+            </div>
+          ))}
+        </div>
+      ) : <p className="muted">No fundraisers created yet.</p>}
+    </section>
+  </main>;
+}
+
+function SettingsPage({
+  user, locale, defaultAnonymous, t, onLocaleChange, onDefaultAnonymousChange,
+}: {
+  user: User | null; locale: Locale; defaultAnonymous: boolean; t: typeof copy.en;
+  onLocaleChange: (next: Locale) => void; onDefaultAnonymousChange: (next: boolean) => void;
+  onNotice: (message: string, isError?: boolean) => void;
+}) {
+  return <main className="content-page narrow-page">
+    <div className="eyebrow">PREFERENCES &amp; RULES</div>
+    <h1>{t.settings}<span className="heading-period">.</span></h1>
+    <p className="muted">Control your language, privacy defaults, and review the Umoja Rules.</p>
+
+    <section className="settings-card">
+      <div className="form-section-label"><span>01</span> LANGUAGE</div>
+      <div className="guest-cta-actions" style={{ marginTop: 14 }}>
+        <button type="button" className={`button ${locale === "en" ? "button-green" : "button-outline"}`} onClick={() => onLocaleChange("en")}>English (EN)</button>
+        <button type="button" className={`button ${locale === "sw" ? "button-green" : "button-outline"}`} onClick={() => onLocaleChange("sw")}>Kiswahili (SW)</button>
+      </div>
+
+      <div className="form-section-label"><span>02</span> PRIVACY DEFAULTS</div>
+      <label className="checkbox-line rules-accept-line">
+        <input type="checkbox" checked={defaultAnonymous} onChange={(e) => onDefaultAnonymousChange(e.target.checked)} />
+        <span>Contribute anonymously by default when supporting community fundraisers {user ? "(synced to your account)" : "(this device)"}</span>
+      </label>
+    </section>
+
+    <section className="rules-card">
+      <div className="eyebrow">UMOJA RULES · v{UMOJA_RULES_VERSION}</div>
+      <h2>{t.rulesTitle}</h2>
+      <RulesAgreementList locale={locale} />
+    </section>
+  </main>;
 }
 
 function AdminTools({ onNotice }: { onNotice: (message: string, isError?: boolean) => void }) {
@@ -327,11 +835,11 @@ function AdminTools({ onNotice }: { onNotice: (message: string, isError?: boolea
   </section>;
 }
 
-function CampaignDetail({ campaign, viewer, t, onBack, onRefresh, onNotice }: { campaign: Campaign; viewer: User | null; t: typeof copy.en; onBack: () => void; onRefresh: () => void; onNotice: (message: string, isError?: boolean) => void }) {
+function CampaignDetail({ campaign, viewer, defaultAnonymous, locale, t, onBack, onRefresh, onNotice }: { campaign: Campaign; viewer: User | null; defaultAnonymous: boolean; locale: Locale; t: typeof copy.en; onBack: () => void; onRefresh: () => void; onNotice: (message: string, isError?: boolean) => void }) {
   const [amount, setAmount] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
-  const [anonymous, setAnonymous] = useState(false);
+  const [anonymous, setAnonymous] = useState(defaultAnonymous);
   const [tribute, setTribute] = useState("");
   const [commentName, setCommentName] = useState("");
   const [comment, setComment] = useState("");
@@ -347,8 +855,11 @@ function CampaignDetail({ campaign, viewer, t, onBack, onRefresh, onNotice }: { 
   const [editTarget, setEditTarget] = useState(String(Math.round(campaign.targetMinor / 100)));
   const [editEndsOn, setEditEndsOn] = useState(campaign.endsOn.slice(0, 10));
   const [editAccess, setEditAccess] = useState(campaign.access);
+  const [editCategory, setEditCategory] = useState(campaign.category);
+  const [editCustomCategory, setEditCustomCategory] = useState(campaign.customCategory ?? "");
   const [pledgeEntries, setPledgeEntries] = useState<PledgeEntry[]>([]);
-  const isOrganizer = viewer?.id === campaign.organizerId || viewer?.roles.includes("admin");
+  const isOrganizer = Boolean(campaign.canManage || viewer?.roles.includes("admin"));
+  const categoryLabel = getCategoryLabel(campaign.category, locale, campaign.customCategory);
   const percent = Math.min(100, Math.round(campaign.raisedMinor / campaign.targetMinor * 100));
   useEffect(() => {
     if (isOrganizer) void api<{ pledges: PledgeEntry[] }>(`/api/campaigns/${campaign.id}/pledges`).then((r) => setPledgeEntries(r.pledges)).catch(() => undefined);
@@ -411,6 +922,8 @@ function CampaignDetail({ campaign, viewer, t, onBack, onRefresh, onNotice }: { 
       await api(`/api/campaigns/${campaign.id}`, { method: "PATCH", body: JSON.stringify({
         title: editTitle, description: editDescription, targetMinor: Math.round(Number(editTarget) * 100),
         endsOn: editEndsOn, access: editAccess,
+        category: editCategory,
+        customCategory: editCategory === "Other" ? editCustomCategory.trim() : undefined,
       }) });
       setEditMode(false); onRefresh(); onNotice("Fundraiser details updated.");
     } catch (e) { onNotice(e instanceof Error ? e.message : "Could not update fundraiser.", true); }
@@ -424,13 +937,13 @@ function CampaignDetail({ campaign, viewer, t, onBack, onRefresh, onNotice }: { 
     {campaign.status !== "published" && <div className="verification-callout"><span className="callout-symbol">i</span><p>This fundraiser is <b>{campaign.status}</b> and is not visible to contributors. Verify organizer email and phone before publishing.</p></div>}
     <div className="detail-layout">
       <div className="detail-main">
-        <div className="detail-cover" style={campaign.coverImage ? { backgroundImage: `url("${campaign.coverImage}")` } : undefined}><span className="category-tag">{campaign.category}</span>{!campaign.coverImage && <span className="detail-art">✳</span>}<span className="detail-cover-caption">TOGETHER, WE CAN</span></div>
-        <div className="organizer-line detail-organizer"><span className="organizer-dot">{campaign.recipientName.slice(0, 1).toUpperCase()}</span><span>Organized for <b>{campaign.recipientName}</b></span></div>
-        <h1>{campaign.title}</h1><p className="detail-subtitle">{campaign.category}{campaign.eventDate ? ` · ${dateLabel(campaign.eventDate)}` : ""}{campaign.eventLocation ? ` · ${campaign.eventLocation}` : ""}</p>
+        <div className="detail-cover" style={campaign.coverImage ? { backgroundImage: `url("${campaign.coverImage}")` } : undefined}><span className="category-tag">{categoryLabel}</span>{!campaign.coverImage && <span className="detail-art">✳</span>}<span className="detail-cover-caption">TOGETHER, WE CAN</span></div>
+        <div className="organizer-line detail-organizer"><span className="organizer-dot" aria-hidden="true">✳</span><span>{isOrganizer ? <>Private beneficiary: <b>{campaign.recipientName}</b></> : t.privateBeneficiary}</span></div>
+        <h1>{campaign.title}</h1><p className="detail-subtitle">{categoryLabel}{campaign.eventDate ? ` · ${dateLabel(campaign.eventDate)}` : ""}{campaign.eventLocation ? ` · ${campaign.eventLocation}` : ""}</p>
         {isOrganizer && <div className="campaign-manage-actions"><button className="button button-outline" onClick={() => setEditMode(!editMode)}>{editMode ? "Cancel editing" : "Edit fundraiser"}</button>{campaign.status === "draft" && <button className="button button-green" onClick={() => void publishCampaign()}>Publish fundraiser ↗</button>}</div>}
-        {isOrganizer && editMode && <form className="edit-campaign-form" onSubmit={(e) => void saveCampaign(e)}><label>Title<input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} minLength={5} maxLength={120} required /></label><label>Story<textarea value={editDescription} onChange={(e) => setEditDescription(e.target.value)} minLength={20} maxLength={5000} rows={4} required /></label><div className="field-pair"><label>Goal (KES)<input type="number" min="1" value={editTarget} onChange={(e) => setEditTarget(e.target.value)} required /></label><label>End date<input type="date" value={editEndsOn} onChange={(e) => setEditEndsOn(e.target.value)} required /></label></div><label>Visibility<select value={editAccess} onChange={(e) => setEditAccess(e.target.value as "public" | "unlisted")}><option value="public">Public</option><option value="unlisted">Unlisted</option></select></label><button className="button button-green">Save changes</button></form>}
+        {isOrganizer && editMode && <form className="edit-campaign-form" onSubmit={(e) => void saveCampaign(e)}><label>Title<input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} minLength={5} maxLength={120} required /></label><CategorySelectFields locale={locale} t={t} category={editCategory} customCategory={editCustomCategory} onCategoryChange={setEditCategory} onCustomCategoryChange={setEditCustomCategory} /><label>Story<textarea value={editDescription} onChange={(e) => setEditDescription(e.target.value)} minLength={20} maxLength={5000} rows={4} required /></label><div className="field-pair"><label>Goal (KES)<input type="number" min="1" value={editTarget} onChange={(e) => setEditTarget(e.target.value)} required /></label><label>End date<input type="date" value={editEndsOn} onChange={(e) => setEditEndsOn(e.target.value)} required /></label></div><label>Visibility<select value={editAccess} onChange={(e) => setEditAccess(e.target.value as "public" | "unlisted")}><option value="public">Public</option><option value="unlisted">Unlisted</option></select></label><button className="button button-green">Save changes</button></form>}
         <div className="detail-tabs"><a href="#story">{t.story}</a><a href="#updates">{t.updates}</a><a href="#photos">{t.photos}</a><a href="#messages">{t.messages}</a></div>
-        <section className="detail-section" id="story"><h2>The story behind this moment</h2><p className="story-copy">{campaign.description}</p><div className="recipient-card"><span>✳</span><div><small>THIS FUNDRAISER SUPPORTS</small><b>{campaign.recipientName}</b></div></div></section>
+        <section className="detail-section" id="story"><h2>The story behind this moment</h2><p className="story-copy">{campaign.description}</p><div className="recipient-card"><span>✳</span><div><small>THIS FUNDRAISER SUPPORTS</small><b>{isOrganizer ? `${campaign.recipientName} (hidden publicly)` : t.privateBeneficiary}</b></div></div></section>
         <section className="detail-section" id="updates"><div className="section-title-row"><h2>{t.updates}</h2><span className="count-chip">{campaign.updates.length}</span></div>{campaign.updates.length ? campaign.updates.map((u) => <article className="update-card" key={u.id}><time>{dateLabel(u.createdAt)}</time><p>{u.message}</p></article>) : <p className="muted">{t.noUpdates}</p>}{isOrganizer && <form className="inline-add" onSubmit={(e) => void addUpdate(e)}><input value={updateText} onChange={(e) => setUpdateText(e.target.value)} placeholder="Write an update for your community…" required minLength={5} maxLength={2000} /><button className="button button-outline">Post update</button></form>}
           {isOrganizer && <div className="pledge-ledger"><h3>Recorded pledges <span>{pledgeEntries.length}</span></h3>{pledgeEntries.length ? pledgeEntries.map((entry) => <div className="pledge-entry" key={entry.id}><b>{entry.displayName}</b><span>{money(entry.amountMinor)}</span><small>{entry.note || "No note"} · {dateLabel(entry.createdAt)}</small></div>) : <p className="muted">No pledges recorded yet. Pledges stay separate from confirmed payments.</p>}</div>}
         </section>

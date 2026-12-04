@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Campaign, Contribution, Pledge, Report, User } from "../domain/types.js";
-import { PostgresPersistence } from "./postgres.js";
+import { EmailOtpChallenge, PostgresPersistence } from "./postgres.js";
 
 /**
  * The Maps are the request-time cache. When DATABASE_URL is configured, the
@@ -16,6 +16,7 @@ export class Store {
   reports = new Map<string, Report>();
   paymentAttempts = new Map<string, { reference: string; contributionId: string; amountMinor: number; currency: "KES" }>();
   processedWebhooks = new Set<string>();
+  emailOtps = new Map<string, EmailOtpChallenge>();
   auditLog: { id: string; actorUserId: string | null; action: string; targetType: string; targetId: string; createdAt: string }[] = [];
   private persistence?: PostgresPersistence;
   private persistQueue: Promise<void> = Promise.resolve();
@@ -38,6 +39,7 @@ export class Store {
         this.reports = new Map(state.reports);
         this.paymentAttempts = new Map(state.paymentAttempts);
         this.processedWebhooks = new Set(state.processedWebhooks);
+        this.emailOtps = new Map(state.emailOtps ?? []);
         this.auditLog = state.auditLog;
       }
     } catch (error) {
@@ -58,6 +60,7 @@ export class Store {
       reports: [...this.reports],
       paymentAttempts: [...this.paymentAttempts],
       processedWebhooks: [...this.processedWebhooks],
+      emailOtps: [...this.emailOtps],
       auditLog: this.auditLog,
     };
     const save = this.persistQueue.then(() => this.persistence!.save(snapshot));
@@ -76,10 +79,13 @@ export class Store {
     passwordHash?: string,
     phone?: string,
     gender?: User["gender"],
+    acceptedRulesVersion?: string,
+    acceptedRulesAt?: string,
   ): User {
     const user: User = {
       id: randomUUID(), name, email: email.toLowerCase(), roles, passwordHash,
       phone, gender, emailVerified: false, phoneVerified: false,
+      acceptedRulesVersion, acceptedRulesAt,
     };
     this.users.set(user.id, user);
     return user;
