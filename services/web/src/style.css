@@ -237,6 +237,8 @@ input:focus, textarea:focus, select:focus { border-color: #62866a; box-shadow: 0
 .category-menu-option:hover { background: #f4f0e6; }
 .category-menu-option.active { background: #e8efe4; border-color: #b7ccb2; }
 .category-option-check { color: var(--green); font-weight: 700; font-size: 14px; margin-left: auto; }
+.paystack-steps-card { margin-bottom: 18px; }
+.paystack-step-list { margin: 12px 0 16px; padding-left: 18px; display: grid; gap: 8px; color: #5b5d54; font-size: 12px; line-height: 1.65; }
 .content-page { max-width: 1180px; padding: 58px 36px 85px; margin: auto; min-height: 66vh; }
 .about-page h1 { margin: 12px 0 18px; font: 48px/1.1 var(--serif); letter-spacing: -.5px; }
 .about-intro { max-width: 650px; color: #696a62; font-size: 15px; line-height: 1.8; }

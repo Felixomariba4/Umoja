@@ -315,12 +315,52 @@ app.patch("/api/payout-preferences", (req, res) => {
     accountLabel: z.string().trim().max(80).optional(),
   }).parse(req.body);
   user.payoutMethod = {
+    ...user.payoutMethod,
     channel: input.channel,
     accountLabel: input.accountLabel || undefined,
     settlementCurrency: "KES",
     updatedAt: new Date().toISOString(),
   };
   store.recordAudit(user.id, "payout_preference_updated", "user", user.id);
+  res.json({ user: publicUser(user) });
+});
+app.post("/api/payout/paystack/link", async (req, res) => {
+  if (!requireUser(req, res)) return;
+  const user = currentUser(req)!;
+  const input = z.object({
+    subaccountCode: z.string().trim().regex(/^ACCT_[a-zA-Z0-9]+$/, "Enter a valid Paystack subaccount code starting with ACCT_."),
+    channel: z.enum(["mpesa", "bank", "card_subaccount"]).optional(),
+    accountLabel: z.string().trim().max(80).optional(),
+  }).parse(req.body);
+  const verification = await paymentProvider.verifySubaccount(input.subaccountCode);
+  if (!verification.ok) {
+    return res.status(400).json({ error: verification.message });
+  }
+  user.payoutMethod = {
+    channel: input.channel ?? user.payoutMethod?.channel ?? "mpesa",
+    accountLabel: input.accountLabel !== undefined ? (input.accountLabel || undefined) : user.payoutMethod?.accountLabel,
+    settlementCurrency: "KES",
+    subaccountCode: input.subaccountCode,
+    businessName: verification.businessName,
+    settlementBank: verification.settlementBank,
+    verificationStatus: verification.status,
+    updatedAt: new Date().toISOString(),
+  };
+  store.recordAudit(user.id, "paystack_subaccount_linked", "user", user.id);
+  res.json({ user: publicUser(user), verification });
+});
+app.delete("/api/payout/paystack/link", (req, res) => {
+  if (!requireUser(req, res)) return;
+  const user = currentUser(req)!;
+  if (user.payoutMethod) {
+    user.payoutMethod = {
+      channel: user.payoutMethod.channel,
+      accountLabel: user.payoutMethod.accountLabel,
+      settlementCurrency: "KES",
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  store.recordAudit(user.id, "paystack_subaccount_unlinked", "user", user.id);
   res.json({ user: publicUser(user) });
 });
 app.post("/api/auth/logout", (req, res) => {
@@ -537,8 +577,17 @@ app.post("/api/campaigns/:id/contributions/checkout", async (req, res) => {
     tribute: z.string().trim().max(500).default(""),
   }).parse(req.body);
   const reference = `umoja_${randomUUID().replace(/-/g, "")}`;
+  const organizer = store.users.get(campaign.organizerId);
+  const verifiedSubaccount = organizer?.payoutMethod?.verificationStatus === "verified"
+    ? organizer.payoutMethod.subaccountCode
+    : undefined;
   const result = await paymentProvider.initializeCheckout({
-    reference, amountMinor: input.amountMinor, currency: "KES", email: input.email, campaignId: campaign.id,
+    reference,
+    amountMinor: input.amountMinor,
+    currency: "KES",
+    email: input.email,
+    campaignId: campaign.id,
+    subaccountCode: verifiedSubaccount,
   });
   if (result.status === "blocked") return res.status(503).json({ status: "blocked", error: result.message });
   const user = currentUser(req);

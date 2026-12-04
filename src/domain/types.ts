@@ -3,11 +3,16 @@ export type CampaignStatus = "draft" | "published" | "hidden" | "suspended";
 export type RecipientType = "organizer" | "beneficiary" | "organization";
 export type Visibility = "public" | "unlisted";
 export type PayoutChannel = "mpesa" | "bank" | "card_subaccount";
+export type PaystackSubaccountStatus = "pending_api_check" | "verified" | "failed";
 
 export interface PayoutMethodPreference {
   channel: PayoutChannel;
   accountLabel?: string;
   settlementCurrency: "KES";
+  subaccountCode?: string;
+  businessName?: string;
+  settlementBank?: string;
+  verificationStatus?: PaystackSubaccountStatus;
   updatedAt: string;
 }
 

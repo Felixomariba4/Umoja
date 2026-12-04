@@ -9,6 +9,10 @@ type PayoutMethodPreference = {
   channel: PayoutChannel;
   accountLabel?: string;
   settlementCurrency: "KES";
+  subaccountCode?: string;
+  businessName?: string;
+  settlementBank?: string;
+  verificationStatus?: "pending_api_check" | "verified" | "failed";
   updatedAt: string;
 };
 type User = {
@@ -679,7 +683,7 @@ function MyAccountPage({
       <div className="account-detail-item"><small>Account roles</small><b>{user.roles.join(", ")}</b></div>
       <div className="account-detail-item"><small>Umoja rules accepted</small><b>{user.acceptedRulesVersion ? `v${user.acceptedRulesVersion}` : "Accepted"}</b><span>{user.acceptedRulesAt ? dateLabel(user.acceptedRulesAt) : "Recorded"}</span></div>
       <div className="account-detail-item"><small>Default giving privacy</small><b>{user.defaultAnonymous ?? true ? "Anonymous by default" : "Display name enabled"}</b></div>
-      <div className="account-detail-item"><small>Paystack payout preference</small><b>{user.payoutMethod ? `${user.payoutMethod.channel.toUpperCase()} (${user.payoutMethod.settlementCurrency})` : "Not configured yet"}</b></div>
+      <div className="account-detail-item"><small>Paystack payout link</small><b>{user.payoutMethod?.subaccountCode ? `${user.payoutMethod.subaccountCode}` : "Not linked yet"}</b><span>{user.payoutMethod?.verificationStatus === "verified" ? "Verified with Paystack" : user.payoutMethod?.verificationStatus === "pending_api_check" ? "Pending Paystack API check" : "Link on Payouts"}</span></div>
     </div>
 
     {!user.emailVerified && (
@@ -740,11 +744,13 @@ function PayoutsPage({
   const [loading, setLoading] = useState(Boolean(user));
   const [channel, setChannel] = useState<PayoutChannel>(user?.payoutMethod?.channel ?? "mpesa");
   const [accountLabel, setAccountLabel] = useState(user?.payoutMethod?.accountLabel ?? "");
+  const [subaccountCode, setSubaccountCode] = useState(user?.payoutMethod?.subaccountCode ?? "");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setChannel(user?.payoutMethod?.channel ?? "mpesa");
     setAccountLabel(user?.payoutMethod?.accountLabel ?? "");
+    setSubaccountCode(user?.payoutMethod?.subaccountCode ?? "");
     if (!user) { setLoading(false); return; }
     setLoading(true);
     api<{ campaigns: Campaign[] }>("/api/dashboard/campaigns")
@@ -756,18 +762,32 @@ function PayoutsPage({
   const totalPaid = useMemo(() => items.reduce((sum, item) => sum + item.raisedMinor, 0), [items]);
   const totalPledged = useMemo(() => items.reduce((sum, item) => sum + item.pledgedMinor, 0), [items]);
 
-  const savePayoutPreference = async (event: FormEvent) => {
+  const linkPaystackSubaccount = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
     try {
-      const response = await api<{ user: User }>("/api/payout-preferences", {
-        method: "PATCH",
-        body: JSON.stringify({ channel, accountLabel }),
+      const response = await api<{ user: User; verification: { message: string } }>("/api/payout/paystack/link", {
+        method: "POST",
+        body: JSON.stringify({ subaccountCode: subaccountCode.trim(), channel, accountLabel }),
       });
       onUserUpdated(response.user);
-      onNotice("Paystack payout preference saved for onboarding preview.");
+      onNotice(response.verification.message);
     } catch (e) {
-      onNotice(e instanceof Error ? e.message : "Could not save payout preference.", true);
+      onNotice(e instanceof Error ? e.message : "Could not link Paystack subaccount.", true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const unlinkSubaccount = async () => {
+    setSaving(true);
+    try {
+      const response = await api<{ user: User }>("/api/payout/paystack/link", { method: "DELETE" });
+      onUserUpdated(response.user);
+      setSubaccountCode("");
+      onNotice("Paystack subaccount unlinked.");
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : "Could not unlink subaccount.", true);
     } finally {
       setSaving(false);
     }
@@ -788,37 +808,73 @@ function PayoutsPage({
     </main>;
   }
 
+  const subaccountStatus = user.payoutMethod?.verificationStatus;
+  const subaccountLabel = subaccountStatus === "verified"
+    ? "Verified with Paystack"
+    : subaccountStatus === "pending_api_check"
+      ? "Pending Paystack API check"
+      : "Not linked yet";
+
   return <main className="content-page narrow-page">
     <div className="eyebrow">PAYSTACK KENYA · DIRECT PAYOUTS</div>
     <h1>{t.payouts}<span className="heading-period">.</span></h1>
-    <p className="muted">Umoja does not hold or pool funds. Verified organizers settle directly through Paystack Kenya in KES.</p>
-
-    <div className="verification-callout">
-      <span className="callout-symbol">i</span>
-      <p><b>Launch gate status:</b> Live Paystack Kenya payouts are paused pending merchant/subaccount verification. KYC documents are submitted only to Paystack during live onboarding—never upload ID documents to Umoja.</p>
-    </div>
+    <p className="muted">Umoja never holds or pools campaign funds. Link your own Paystack Kenya subaccount so verified contributions settle directly to you in KES.</p>
 
     <div className="payout-summary-grid">
-      <div className="payout-status-card"><small>Confirmed paid (KES)</small><b>{money(totalPaid)}</b><span>Eligible once Paystack Kenya is active</span></div>
+      <div className="payout-status-card"><small>Paystack subaccount</small><b>{subaccountLabel}</b><span>{user.payoutMethod?.subaccountCode ? `Linked: ${user.payoutMethod.subaccountCode}` : "Required for live checkout"}</span></div>
+      <div className="payout-status-card"><small>Confirmed paid (KES)</small><b>{money(totalPaid)}</b><span>Direct settlement when active</span></div>
       <div className="payout-status-card"><small>Pledged separately (KES)</small><b>{money(totalPledged)}</b><span>Non-payment commitments only</span></div>
-      <div className="payout-status-card"><small>Contact verification</small><b>{user.emailVerified && user.phoneVerified ? "Verified" : "Pending"}</b><span>Required before publishing or payouts</span></div>
     </div>
 
-    <form className="create-form" onSubmit={(e) => void savePayoutPreference(e)}>
-      <div className="form-section-label"><span>01</span> PAYSTACK ONBOARDING PREVIEW &amp; PAYMENT METHODS</div>
-      <p className="muted">Choose your preferred Kenyan KES settlement channel for when Paystack organizer onboarding opens. Do not enter sensitive PINs or ID numbers.</p>
-      <label>Preferred Paystack settlement channel
-        <select value={channel} onChange={(e) => setChannel(e.target.value as PayoutChannel)}>
-          <option value="mpesa">M-Pesa mobile money (KES)</option>
-          <option value="bank">Kenyan bank transfer (KES)</option>
-          <option value="card_subaccount">Paystack Subaccount / Card settlement</option>
-        </select>
+    <section className="create-form paystack-steps-card">
+      <div className="form-section-label"><span>01</span> ONBOARD DIRECTLY ON PAYSTACK KENYA</div>
+      <ol className="paystack-step-list">
+        <li><b>Create or sign into Paystack Kenya:</b> Complete merchant KYC and add your Kenyan M-Pesa or bank settlement account directly on Paystack (never upload ID documents to Umoja).</li>
+        <li><b>Copy your Subaccount Code:</b> In Paystack Dashboard → <i>Subaccounts</i>, copy your code starting with <code>ACCT_</code>.</li>
+        <li><b>Link below:</b> Paste your <code>ACCT_...</code> code below so Umoja verifies and attaches it privately to your payouts.</li>
+      </ol>
+      <div className="guest-cta-actions">
+        <a className="button button-outline" href="https://dashboard.paystack.com/#/signup" target="_blank" rel="noreferrer">Open Paystack Dashboard ↗</a>
+      </div>
+    </section>
+
+    <form className="create-form" onSubmit={(e) => void linkPaystackSubaccount(e)}>
+      <div className="form-section-label"><span>02</span> LINK &amp; VERIFY PAYSTACK SUBACCOUNT</div>
+      <label>Paystack Subaccount Code (ACCT_...)
+        <input
+          value={subaccountCode}
+          onChange={(e) => setSubaccountCode(e.target.value)}
+          required
+          pattern="^ACCT_[A-Za-z0-9]+$"
+          placeholder="ACCT_xxxxxxxxxxxx"
+        />
       </label>
-      <label>Settlement label / reference (optional, kept private)
-        <input value={accountLabel} onChange={(e) => setAccountLabel(e.target.value)} maxLength={80} placeholder="e.g. Family M-Pesa committee or Chama bank label" />
-      </label>
-      <button className="button button-green" disabled={saving}>{saving ? "Saving…" : "Save Paystack preference"}<span>↗</span></button>
-      {user.payoutMethod && <p className="privacy-note">Saved preference: <b>{user.payoutMethod.channel}</b> ({user.payoutMethod.settlementCurrency}) · updated {dateLabel(user.payoutMethod.updatedAt)}.</p>}
+      <div className="field-pair">
+        <label>Settlement channel
+          <select value={channel} onChange={(e) => setChannel(e.target.value as PayoutChannel)}>
+            <option value="mpesa">M-Pesa mobile money (KES)</option>
+            <option value="bank">Kenyan bank transfer (KES)</option>
+            <option value="card_subaccount">Paystack Subaccount / Card settlement</option>
+          </select>
+        </label>
+        <label>Internal label (optional, private)
+          <input value={accountLabel} onChange={(e) => setAccountLabel(e.target.value)} maxLength={80} placeholder="e.g. Family wedding M-Pesa" />
+        </label>
+      </div>
+      <div className="guest-cta-actions" style={{ marginTop: 14 }}>
+        <button className="button button-green" disabled={saving}>{saving ? "Verifying…" : "Verify & link Paystack subaccount"}<span>↗</span></button>
+        {user.payoutMethod?.subaccountCode && (
+          <button type="button" className="button button-outline" disabled={saving} onClick={() => void unlinkSubaccount()}>Unlink subaccount</button>
+        )}
+      </div>
+      {user.payoutMethod?.subaccountCode && (
+        <p className="privacy-note">
+          Linked code: <b>{user.payoutMethod.subaccountCode}</b> · Status: <b>{subaccountLabel}</b>
+          {user.payoutMethod.businessName ? ` · ${user.payoutMethod.businessName}` : ""}
+          {user.payoutMethod.settlementBank ? ` (${user.payoutMethod.settlementBank})` : ""}
+          {` · updated ${dateLabel(user.payoutMethod.updatedAt)}`}
+        </p>
+      )}
     </form>
 
     <section className="detail-section">
@@ -933,7 +989,14 @@ function CampaignDetail({ campaign, viewer, defaultAnonymous, locale, t, onBack,
   const donate = async (event: FormEvent) => {
     event.preventDefault();
     try {
-      await api(`/api/campaigns/${campaign.id}/contributions/checkout`, { method: "POST", body: JSON.stringify({ amountMinor: Math.round(Number(amount) * 100), email, displayName, anonymous, tribute }) });
+      const response = await api<{ status: string; authorizationUrl?: string }>(`/api/campaigns/${campaign.id}/contributions/checkout`, {
+        method: "POST",
+        body: JSON.stringify({ amountMinor: Math.round(Number(amount) * 100), email, displayName, anonymous, tribute }),
+      });
+      if (response.authorizationUrl) {
+        window.location.assign(response.authorizationUrl);
+        return;
+      }
       onNotice("Checkout started."); onRefresh();
     } catch (e) { onNotice(e instanceof Error ? e.message : t.liveOff, true); }
   };
