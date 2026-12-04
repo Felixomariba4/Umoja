@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: umoja-staging
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PAYSTACK_KENYA_VERIFIED
+        value: "false"

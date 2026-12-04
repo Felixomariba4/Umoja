@@ -15,6 +15,7 @@ import { detectImageFormat } from "./storage/imageFormat.js";
 const app = express();
 const port = Number(process.env.PORT ?? 8787);
 const photoUploadDir = resolve(process.env.UPLOADS_DIR ?? "uploads");
+const webDistDir = resolve(process.cwd(), "services/web/dist");
 const photoUpload = multer({ storage: multer.memoryStorage(), limits: { files: 1, fileSize: 5 * 1024 * 1024 } });
 const paymentProvider = new PaystackProvider(
   process.env.PAYSTACK_KENYA_VERIFIED === "true",
@@ -445,6 +446,14 @@ app.post("/api/admin/users/:id/suspend", (req, res) => {
   for (const campaign of store.campaigns.values()) if (campaign.organizerId === user.id) campaign.status = "suspended";
   store.recordAudit(currentUser(req)!.id, "organizer_suspended", "user", user.id);
   res.json({ ok: true });
+});
+
+app.use(express.static(webDistDir));
+app.use((req, res, next) => {
+  if (req.path.startsWith("/api/")) return next();
+  res.sendFile(resolve(webDistDir, "index.html"), (error) => {
+    if (error) next(error);
+  });
 });
 
 app.use(errorHandler);
