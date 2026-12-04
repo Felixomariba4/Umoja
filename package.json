@@ -7,6 +7,7 @@
     "dev": "tsx watch src/server.ts",
     "dev:web": "vite --config services/web/vite.config.ts",
     "db:migrate": "tsx scripts/migrate.ts",
+    "db:migrate:if-configured": "tsx scripts/migrate.ts --if-configured",
     "build": "tsc -p tsconfig.json && vite build --config services/web/vite.config.ts",
     "test": "vitest run --config vitest.config.mts",
     "start": "node dist/src/server.js"

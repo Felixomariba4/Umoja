@@ -5,7 +5,13 @@ import { Client } from "pg";
 
 async function migrate() {
   const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) throw new Error("Set DATABASE_URL to a PostgreSQL connection string before migrating.");
+  if (!connectionString) {
+    if (process.argv.includes("--if-configured")) {
+      console.log("DATABASE_URL not set; skipping PostgreSQL migrations.");
+      return;
+    }
+    throw new Error("Set DATABASE_URL to a PostgreSQL connection string before migrating.");
+  }
 
   const client = new Client({ connectionString });
   await client.connect();
