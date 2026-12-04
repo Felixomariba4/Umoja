@@ -263,6 +263,11 @@ input:focus, textarea:focus, select:focus { border-color: #62866a; box-shadow: 0
 .photo-grid figcaption { margin-top: 4px; color: var(--muted); font-size: 8px; }
 .inline-add { display: flex; gap: 8px; margin-top: 17px; }
 .inline-add .button { flex: 0 0 auto; min-height: 40px; padding: 10px; }
+.photo-upload-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px 12px; margin-top: 12px; padding: 12px; border: 1px dashed #c9c7bc; border-radius: 5px; background: #f7f4ed; }
+.photo-upload-form label { display: grid; gap: 7px; color: var(--ink); font-size: 10px; font-weight: 700; }
+.photo-upload-form input[type="file"] { width: 100%; min-width: 0; color: var(--muted); font-size: 10px; }
+.photo-upload-form small { grid-column: 1; color: var(--muted); font-size: 9px; overflow-wrap: anywhere; }
+.photo-upload-form .button { grid-column: 2; grid-row: 1 / span 2; }
 .comment-card { display: flex; gap: 10px; margin: 17px 0; }
 .comment-avatar { width: 28px; height: 28px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 50%; background: #e6ecdf; color: var(--green); font-size: 10px; }
 .comment-card b { display: inline-block; margin-right: 9px; font-size: 10px; }
@@ -406,6 +411,8 @@ input:focus, textarea:focus, select:focus { border-color: #62866a; box-shadow: 0
   .give-card { position: static; order: -1; }
   .inline-add { align-items: stretch; }
   .inline-add .button { font-size: 9px; }
+  .photo-upload-form { grid-template-columns: 1fr; }
+  .photo-upload-form .button { grid-column: 1; grid-row: auto; }
   .photo-grid img { height: 82px; }
   .flash { margin: 8px 12px 0; }
 }

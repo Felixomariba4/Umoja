@@ -1,15 +1,21 @@
 import "dotenv/config";
 import express, { Request, Response, NextFunction } from "express";
+import multer from "multer";
 import { randomBytes, scryptSync, timingSafeEqual, randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { z } from "zod";
 import { store } from "./data/store.js";
 import { Campaign, CampaignComment, CampaignPhoto, CampaignUpdate, Contribution, Pledge } from "./domain/types.js";
 import { canDiscoverCampaign, canManageCampaign, canViewCampaign, confirmedRaisedMinor } from "./domain/campaignRules.js";
 import { PaystackProvider } from "./payments/paystackProvider.js";
 import { processVerifiedWebhook } from "./payments/webhookProcessor.js";
+import { detectImageFormat } from "./storage/imageFormat.js";
 
 const app = express();
 const port = Number(process.env.PORT ?? 8787);
+const photoUploadDir = resolve(process.env.UPLOADS_DIR ?? "uploads");
+const photoUpload = multer({ storage: multer.memoryStorage(), limits: { files: 1, fileSize: 5 * 1024 * 1024 } });
 const paymentProvider = new PaystackProvider(
   process.env.PAYSTACK_KENYA_VERIFIED === "true",
   process.env.PAYSTACK_SECRET_KEY ?? "",
@@ -64,6 +70,11 @@ function requireAdmin(req: Request, res: Response): boolean {
 function errorHandler(error: unknown, _req: Request, res: Response, _next: NextFunction) {
   if (error instanceof z.ZodError) {
     res.status(400).json({ error: "Please check the information and try again.", details: error.issues });
+    return;
+  }
+  if (error instanceof multer.MulterError) {
+    const status = error.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+    res.status(status).json({ error: status === 413 ? "Photo must be 5 MB or smaller." : "Choose one photo to upload." });
     return;
   }
   console.error(error);
@@ -277,6 +288,66 @@ app.post("/api/campaigns/:id/photos", (req, res) => {
   const photo: CampaignPhoto = { id: randomUUID(), ...input, createdAt: new Date().toISOString() };
   campaign.photos.unshift(photo);
   res.status(201).json({ photo });
+});
+app.post(
+  "/api/campaigns/:id/photos/upload",
+  (req, res, next) => {
+    if (!requireUser(req, res)) return;
+    const campaignId = req.params.id;
+    if (typeof campaignId !== "string") return res.status(404).json({ error: "Campaign not found." });
+    const campaign = store.campaigns.get(campaignId);
+    if (!campaign) return res.status(404).json({ error: "Campaign not found." });
+    if (!canManage(req, campaign)) return res.status(403).json({ error: "You cannot add photos to this campaign." });
+    if (process.env.NODE_ENV === "production") {
+      return res.status(503).json({ error: "Computer uploads are available in local preview only until durable hosted storage is configured." });
+    }
+    next();
+  },
+  photoUpload.single("photo"),
+  async (req, res, next) => {
+    try {
+      const campaignId = req.params.id;
+      if (typeof campaignId !== "string") return res.status(404).json({ error: "Campaign not found." });
+      const campaign = store.campaigns.get(campaignId);
+      if (!campaign || !canManage(req, campaign)) return res.status(404).json({ error: "Campaign not found." });
+      if (!req.file) return res.status(400).json({ error: "Choose an image file to upload." });
+      const format = detectImageFormat(req.file.buffer);
+      if (!format) return res.status(415).json({ error: "Upload a valid JPEG, PNG, or WebP image." });
+
+      const filename = `${randomUUID()}.${format.extension}`;
+      await mkdir(photoUploadDir, { recursive: true });
+      await writeFile(resolve(photoUploadDir, filename), req.file.buffer, { flag: "wx" });
+      const photo: CampaignPhoto = {
+        id: randomUUID(),
+        url: `/api/uploads/${filename}`,
+        caption: "",
+        createdAt: new Date().toISOString(),
+      };
+      campaign.photos.unshift(photo);
+      res.status(201).json({ photo });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+app.get("/api/uploads/:filename", (req, res, next) => {
+  const { filename } = req.params;
+  if (process.env.NODE_ENV === "production" || !/^[0-9a-f-]{36}\.(jpg|png|webp)$/i.test(filename)) {
+    return res.status(404).end();
+  }
+  const photoUrl = `/api/uploads/${filename}`;
+  const campaign = [...store.campaigns.values()].find((item) => item.photos.some((photo) => photo.url === photoUrl));
+  if (!campaign || !isVisible(req, campaign)) return res.status(404).end();
+
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.sendFile(resolve(photoUploadDir, filename), (error) => {
+    if (!error) return;
+    if (!res.headersSent && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      res.status(404).end();
+      return;
+    }
+    if (!res.headersSent) next(error);
+  });
 });
 app.post("/api/campaigns/:id/comments", (req, res) => {
   const campaign = store.campaigns.get(req.params.id);

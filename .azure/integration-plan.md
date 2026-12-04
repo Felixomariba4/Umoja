@@ -32,6 +32,7 @@
 - `db/migrations/002_application_state.sql` adds the current adapter's durable PostgreSQL JSONB snapshot. API health reports `persistence: "postgres"` when configured and `"memory"` otherwise.
 - The adapter currently keeps a single process-local cache and persists each response before returning it. Use one API instance; move to row-level repository operations/locking before running multiple API instances or scaling production traffic.
 - No local PostgreSQL service or `DATABASE_URL` was available during integration, so applying migrations and verifying restart persistence against a live database remains pending.
+- Computer photo uploads are local-preview only: JPEG, PNG, or WebP up to 5 MB are stored under the gitignored `uploads/` directory. The production upload route stays disabled until durable object storage is approved and configured; image URLs remain supported.
 
 ## Shared types
 - Backend types: `src/domain/types.ts`

@@ -33,6 +33,9 @@ const copy = {
     draftNotice: "Your draft is saved. Email and phone verification are required before publishing.",
     report: "Report fundraiser", reportReason: "Tell us why you are reporting this fundraiser", sendReport: "Send report",
     back: "Back to explore", copyLink: "Copy link", copied: "Link copied", noUpdates: "Updates from the organizer will appear here.",
+    photoUrl: "Or add a photo by URL", uploadPhoto: "Upload from your device", photoUploadHelp: "JPEG, PNG, or WebP · up to 5 MB · local preview only",
+    choosePhoto: "Choose an image", uploadPhotoAction: "Upload photo", photoUploaded: "Photo uploaded.", photoTooLarge: "Choose an image that is 5 MB or smaller.",
+    photoTypeInvalid: "Choose a JPEG, PNG, or WebP image.",
     amountOnly: "This is a non-payment pledge. It does not count towards money raised.", liveOff: "Secure giving is not available yet. We’re confirming payment and organizer payout eligibility before accepting money.",
     latest: "Latest from the community", learn: "Every contribution matters", createSuccess: "Fundraiser saved as a draft.",
   },
@@ -54,6 +57,9 @@ const copy = {
     draftNotice: "Rasimu imehifadhiwa. Thibitisha barua pepe na simu kabla ya kuchapisha.",
     report: "Ripoti mchango", reportReason: "Eleza sababu ya kuripoti", sendReport: "Tuma ripoti",
     back: "Rudi kutafuta", copyLink: "Nakili kiungo", copied: "Kiungo kimenakiliwa", noUpdates: "Taarifa za mwandalizi zitaonekana hapa.",
+    photoUrl: "Au ongeza picha kwa kiungo", uploadPhoto: "Pakia kutoka kwenye kifaa chako", photoUploadHelp: "JPEG, PNG au WebP · hadi MB 5 · hakikisho la ndani pekee",
+    choosePhoto: "Chagua picha", uploadPhotoAction: "Pakia picha", photoUploaded: "Picha imepakiwa.", photoTooLarge: "Chagua picha yenye ukubwa usiozidi MB 5.",
+    photoTypeInvalid: "Chagua picha ya JPEG, PNG au WebP.",
     amountOnly: "Hii ni ahadi tu, si malipo. Haihesabiwi kwenye jumla iliyokusanywa.", liveOff: "Malipo salama hayapatikani bado. Tunathibitisha ustahiki wa malipo na akaunti za waandalizi.",
     latest: "Habari za hivi karibuni", learn: "Kila mchango una maana", createSuccess: "Rasimu imehifadhiwa.",
   },
@@ -63,7 +69,9 @@ const money = (minor: number) => new Intl.NumberFormat("en-KE", { style: "curren
 const dateLabel = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString("en-KE", { day: "numeric", month: "short", year: "numeric" });
 
 async function api<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(url, { credentials: "include", ...options, headers: { "Content-Type": "application/json", ...options.headers } });
+  const headers = new Headers(options.headers);
+  if (!(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
+  const response = await fetch(url, { credentials: "include", ...options, headers });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.error ?? "Could not complete the request.");
   return body as T;
@@ -313,6 +321,7 @@ function CampaignDetail({ campaign, viewer, t, onBack, onRefresh, onNotice }: { 
   const [pledging, setPledging] = useState(false);
   const [reportReason, setReportReason] = useState("");
   const [photoUrl, setPhotoUrl] = useState("");
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [updateText, setUpdateText] = useState("");
   const [editMode, setEditMode] = useState(false);
   const [editTitle, setEditTitle] = useState(campaign.title);
@@ -357,6 +366,22 @@ function CampaignDetail({ campaign, viewer, t, onBack, onRefresh, onNotice }: { 
     try { await api(`/api/campaigns/${campaign.id}/photos`, { method: "POST", body: JSON.stringify({ url: photoUrl }) }); setPhotoUrl(""); onRefresh(); }
     catch (e) { onNotice(e instanceof Error ? e.message : "Only the organizer can add photos.", true); }
   };
+  const uploadPhoto = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (!photoFile) return onNotice(t.choosePhoto, true);
+    if (photoFile.size > 5 * 1024 * 1024) return onNotice(t.photoTooLarge, true);
+    if (!["image/jpeg", "image/png", "image/webp"].includes(photoFile.type)) return onNotice(t.photoTypeInvalid, true);
+    const data = new FormData();
+    data.append("photo", photoFile);
+    try {
+      await api(`/api/campaigns/${campaign.id}/photos/upload`, { method: "POST", body: data });
+      form.reset();
+      setPhotoFile(null);
+      onRefresh();
+      onNotice(t.photoUploaded);
+    } catch (e) { onNotice(e instanceof Error ? e.message : "Could not upload photo.", true); }
+  };
   const addUpdate = async (event: FormEvent) => {
     event.preventDefault();
     try { await api(`/api/campaigns/${campaign.id}/updates`, { method: "POST", body: JSON.stringify({ message: updateText }) }); setUpdateText(""); onRefresh(); }
@@ -393,7 +418,14 @@ function CampaignDetail({ campaign, viewer, t, onBack, onRefresh, onNotice }: { 
         </section>
         <section className="detail-section" id="photos"><div className="section-title-row"><h2>{t.photos}</h2><span className="count-chip">{campaign.photos.length}</span></div>
           {campaign.photos.length ? <div className="photo-grid">{campaign.photos.map((p) => <figure key={p.id}><img src={p.url} alt={p.caption || "Campaign update"} /><figcaption>{p.caption}</figcaption></figure>)}</div> : <p className="muted">Photos shared by the organizer will appear here.</p>}
-          {isOrganizer && <form className="inline-add" onSubmit={(e) => void addPhoto(e)}><input type="url" value={photoUrl} onChange={(e) => setPhotoUrl(e.target.value)} placeholder="Paste a photo URL to add" required /><button className="button button-outline">Add photo</button></form>}
+          {isOrganizer && <>
+            <form className="inline-add" onSubmit={(e) => void addPhoto(e)}><input type="url" value={photoUrl} onChange={(e) => setPhotoUrl(e.target.value)} placeholder={t.photoUrl} required /><button className="button button-outline">Add photo</button></form>
+            <form className="photo-upload-form" onSubmit={(e) => void uploadPhoto(e)}>
+              <label htmlFor={`photo-upload-${campaign.id}`}>{t.uploadPhoto}<input id={`photo-upload-${campaign.id}`} type="file" accept="image/jpeg,image/png,image/webp" required onChange={(e) => setPhotoFile(e.currentTarget.files?.[0] ?? null)} /></label>
+              <small>{photoFile?.name ?? t.photoUploadHelp}</small>
+              <button className="button button-outline">{t.uploadPhotoAction}</button>
+            </form>
+          </>}
         </section>
         {campaign.status === "published" && <section className="detail-section" id="messages"><div className="section-title-row"><h2>{t.messages}</h2><span className="count-chip">{campaign.comments.length}</span></div>
           {campaign.comments.map((item) => <article className="comment-card" key={item.id}><span className="comment-avatar">{item.displayName.slice(0, 1).toUpperCase()}</span><div><b>{item.displayName}</b><time>{dateLabel(item.createdAt)}</time><p>{item.message}</p></div></article>)}

@@ -23,6 +23,8 @@ An organizer can create a campaign with a required fundraising target and end da
 
 Organizers can post tracked, non-payment pledges and updates. Only confirmed payments count toward the amount raised. Contributors may optionally leave a tribute; anonymous contributions must not expose the contributor's identity publicly.
 
+Organizers can add photos by URL or upload JPEG, PNG, or WebP files up to 5 MB from their computer in local preview. Hosted uploads remain disabled until durable object storage is separately approved and configured.
+
 ## Payments and money movement
 
 - Integrate Paystack using a server-side provider adapter and hosted checkout. Never expose secret keys to the browser.
@@ -69,4 +71,5 @@ Recurring donations, native mobile apps, event invitations/RSVPs, full event pla
 - Guest and registered contributions can use the configured checkout, but only verified successful payment events update totals; pledges never update paid totals.
 - Donor anonymity and optional profile gender are respected in public pages and admin views.
 - Secrets are server-side; unauthorized users cannot access organizer/admin actions; payment/webhook processing is auditable and idempotent.
+- Local computer-photo uploads are size- and content-validated; production uploads stay disabled until durable storage is configured.
 - English and Swahili strings are present for all MVP user-facing flows.
