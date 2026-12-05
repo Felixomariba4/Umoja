@@ -1,5 +1,5 @@
 import { Pool } from "pg";
-import { Campaign, Contribution, Pledge, Report, User } from "../domain/types.js";
+import { Campaign, Contribution, CurrencyCode, PaymentGateway, Pledge, Report, User } from "../domain/types.js";
 
 export interface EmailOtpChallenge {
   email: string;
@@ -15,7 +15,7 @@ export interface PersistedState {
   contributions: [string, Contribution][];
   pledges: [string, Pledge][];
   reports: [string, Report][];
-  paymentAttempts: [string, { reference: string; contributionId: string; amountMinor: number; currency: "KES" }][];
+  paymentAttempts: [string, { reference: string; contributionId: string; amountMinor: number; currency: CurrencyCode; provider?: PaymentGateway; providerOrderId?: string }][];
   processedWebhooks: string[];
   auditLog: { id: string; actorUserId: string | null; action: string; targetType: string; targetId: string; createdAt: string }[];
   emailOtps?: [string, EmailOtpChallenge][];

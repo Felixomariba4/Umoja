@@ -533,3 +533,13 @@ input:focus, textarea:focus, select:focus { border-color: var(--gold); box-shado
   .celebration-photo-card { height: 155px; }
   .account-details-grid, .payout-summary-grid { grid-template-columns: 1fr; }
 }
+
+.gateway-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 18px 0; }
+.gateway-tab { text-align: left; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--border); background: #fff; cursor: pointer; display: grid; gap: 4px; transition: border-color 0.15s, background 0.15s, transform 0.12s; }
+.gateway-tab b { font-size: 14px; color: var(--dk); }
+.gateway-tab small { font-size: 12px; color: var(--tx2); }
+.gateway-tab.active { border-color: var(--g); background: rgba(192, 155, 74, 0.12); box-shadow: 0 4px 14px rgba(26, 20, 16, 0.06); }
+.gateway-choice-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
+.gateway-pill { padding: 8px 6px; border-radius: 999px; border: 1px solid var(--border); background: var(--cr); color: var(--dk); font-size: 12px; font-weight: 600; cursor: pointer; }
+.gateway-pill.picked { background: var(--dk); color: var(--g2); border-color: var(--dk); }
+@media (max-width: 720px) { .gateway-tabs { grid-template-columns: 1fr; } .gateway-choice-row { grid-template-columns: 1fr; } }

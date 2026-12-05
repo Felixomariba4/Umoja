@@ -4,17 +4,29 @@ import { CAMPAIGN_CATEGORIES, CATEGORY_GROUPS, CategoryLocale, getCategoryInfo, 
 import { UMOJA_RULES_VERSION, UMOJA_RULE_SECTIONS } from "../../../src/domain/rules.js";
 import "./style.css";
 
-type PayoutChannel = "mpesa" | "bank" | "card_subaccount";
+type PaymentGateway = "intasend" | "paypal" | "paystack";
+type CurrencyCode = "KES" | "USD";
+type PayoutChannel = "mpesa" | "bank" | "card_subaccount" | "intasend_wallet" | "paypal_email";
 type PayoutMethodPreference = {
+  provider?: PaymentGateway;
   channel: PayoutChannel;
   accountLabel?: string;
-  settlementCurrency: "KES";
+  settlementCurrency: CurrencyCode;
   subaccountCode?: string;
   businessName?: string;
   settlementBank?: string;
+  intasendWalletId?: string;
+  paypalEmail?: string;
   verificationStatus?: "pending_api_check" | "verified" | "failed";
   updatedAt: string;
 };
+type ProviderInfo = {
+  configured: boolean;
+  mode: string;
+  currency: CurrencyCode;
+  label: string;
+};
+type ProviderStatusMap = Record<PaymentGateway, ProviderInfo>;
 type User = {
   id: string; name: string; email: string; phone?: string; gender?: string;
   roles: string[]; emailVerified: boolean; phoneVerified: boolean;
@@ -26,7 +38,7 @@ type Campaign = {
   id: string; canManage?: boolean; title: string; description: string; category: string; customCategory?: string; targetMinor: number;
   currency: "KES"; startsOn: string; endsOn: string; eventDate?: string; eventLocation?: string; coverImage?: string;
   recipientType: string; recipientName: string; access: "public" | "unlisted"; status: string;
-  raisedMinor: number; contributionCount: number; pledgedMinor: number; pledgeCount: number;
+  raisedMinor: number; raisedUsdMinor?: number; contributionCount: number; pledgedMinor: number; pledgeCount: number;
   updates: { id: string; message: string; createdAt: string }[];
   photos: { id: string; url: string; caption: string }[];
   comments: { id: string; displayName: string; message: string; createdAt: string }[];
@@ -114,7 +126,11 @@ const copy = {
   },
 };
 type Locale = CategoryLocale;
-const money = (minor: number) => new Intl.NumberFormat("en-KE", { style: "currency", currency: "KES", maximumFractionDigits: 0 }).format(Math.floor(minor / 100));
+const money = (minor: number, currency: CurrencyCode = "KES") => new Intl.NumberFormat(currency === "USD" ? "en-US" : "en-KE", {
+  style: "currency",
+  currency,
+  maximumFractionDigits: currency === "USD" ? 2 : 0,
+}).format(currency === "USD" ? minor / 100 : Math.floor(minor / 100));
 const dateLabel = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString("en-KE", { day: "numeric", month: "short", year: "numeric" });
 
 async function api<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -142,15 +158,18 @@ function App() {
   const [defaultAnonymousPref, setDefaultAnonymousPref] = useState(true);
   const [createCategory, setCreateCategory] = useState("");
   const [createCustomCategory, setCreateCustomCategory] = useState("");
+  const [providers, setProviders] = useState<ProviderStatusMap | null>(null);
 
   const refresh = async () => {
     try {
-      const [{ campaigns: all }, { user: account }] = await Promise.all([
+      const [{ campaigns: all }, { user: account }, providerRes] = await Promise.all([
         api<{ campaigns: Campaign[] }>("/api/campaigns"),
         api<{ user: User | null }>("/api/auth/me"),
+        api<{ providers: ProviderStatusMap }>("/api/payments/providers").catch(() => ({ providers: null })),
       ]);
       setCampaigns(all);
       setUser(account);
+      if (providerRes.providers) setProviders(providerRes.providers);
       if (account?.defaultAnonymous !== undefined) setDefaultAnonymousPref(account.defaultAnonymous);
     } catch (e) { setError(e instanceof Error ? e.message : "API is unavailable."); }
   };
@@ -159,7 +178,29 @@ function App() {
     const path = window.location.pathname;
     if (path.startsWith("/campaign/")) {
       const id = decodeURIComponent(path.slice("/campaign/".length));
-      api<{ campaign: Campaign }>(`/api/campaigns/${encodeURIComponent(id)}`).then((res) => setSelected(res.campaign)).catch((e) => setError(e.message));
+      const params = new URLSearchParams(window.location.search);
+      const loadDetail = () => api<{ campaign: Campaign }>(`/api/campaigns/${encodeURIComponent(id)}`)
+        .then((res) => setSelected(res.campaign))
+        .catch((e) => setError(e.message));
+      const paypalToken = params.get("token");
+      if (params.get("paypal_return") === "1" && paypalToken) {
+        api<{ ok: boolean }>("/api/payments/paypal/capture", { method: "POST", body: JSON.stringify({ orderId: paypalToken }) })
+          .then(() => setNotice("PayPal USD contribution confirmed. Asante!"))
+          .catch((e) => setError(e instanceof Error ? e.message : "Could not capture PayPal order."))
+          .finally(() => {
+            window.history.replaceState({}, "", path);
+            void loadDetail();
+          });
+      } else {
+        if (params.get("paypal_cancelled") === "1") {
+          setNotice("PayPal checkout was cancelled.");
+          window.history.replaceState({}, "", path);
+        } else if (params.get("payment") === "intasend") {
+          setNotice("Returned from IntaSend checkout. Confirmed contributions update automatically via webhook.");
+          window.history.replaceState({}, "", path);
+        }
+        void loadDetail();
+      }
       setScreen("campaign");
     }
     if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js");
@@ -424,7 +465,7 @@ function App() {
       </form>
     </main>}
 
-    {screen === "payouts" && <PayoutsPage user={user} locale={locale} t={t} onNavigate={navigate} onUserUpdated={setUser} onNotice={alertMessage} />}
+    {screen === "payouts" && <PayoutsPage user={user} locale={locale} providers={providers} t={t} onNavigate={navigate} onUserUpdated={setUser} onNotice={alertMessage} />}
 
     {screen === "settings" && <SettingsPage user={user} locale={locale} defaultAnonymous={defaultAnonymousPref} t={t} onLocaleChange={setLocale} onDefaultAnonymousChange={(val) => {
       setDefaultAnonymousPref(val);
@@ -480,7 +521,7 @@ function App() {
       </section>
     </main>}
 
-    {screen === "campaign" && selected && <CampaignDetail campaign={selected} viewer={user} defaultAnonymous={defaultAnonymousPref} locale={locale} t={t} onBack={() => navigate("/")} onRefresh={() => void api<{ campaign: Campaign }>(`/api/campaigns/${selected.id}`).then((r) => setSelected(r.campaign)).catch(() => undefined)} onNotice={alertMessage} />}
+    {screen === "campaign" && selected && <CampaignDetail campaign={selected} viewer={user} providers={providers} defaultAnonymous={defaultAnonymousPref} locale={locale} t={t} onBack={() => navigate("/")} onRefresh={() => void api<{ campaign: Campaign }>(`/api/campaigns/${selected.id}`).then((r) => setSelected(r.campaign)).catch(() => undefined)} onNotice={alertMessage} />}
     <footer><a className="brand footer-brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }}><span className="brand-mark">u</span><span>umoja</span></a><span>Rooted in community. Made for everyone.</span><div><button className="footer-link" onClick={() => navigate("/support")}>{t.supportHelp}</button><span>© Umoja 2026</span></div></footer>
     <nav className="mobile-nav" aria-label="Mobile navigation">
       <button onClick={() => navigate("/")} className={screen === "dashboard" ? "mobile-active" : ""}><span aria-hidden="true">⌂</span>{t.dashboard}</button>
@@ -728,7 +769,7 @@ function MyAccountPage({
       <div className="account-detail-item"><small>Account roles</small><b>{user.roles.join(", ")}</b></div>
       <div className="account-detail-item"><small>Umoja rules accepted</small><b>{user.acceptedRulesVersion ? `v${user.acceptedRulesVersion}` : "Accepted"}</b><span>{user.acceptedRulesAt ? dateLabel(user.acceptedRulesAt) : "Recorded"}</span></div>
       <div className="account-detail-item"><small>Default giving privacy</small><b>{user.defaultAnonymous ?? true ? "Anonymous by default" : "Display name enabled"}</b></div>
-      <div className="account-detail-item"><small>Paystack payout link</small><b>{user.payoutMethod?.subaccountCode ? `${user.payoutMethod.subaccountCode}` : "Not linked yet"}</b><span>{user.payoutMethod?.verificationStatus === "verified" ? "Verified with Paystack" : user.payoutMethod?.verificationStatus === "pending_api_check" ? "Pending Paystack API check" : "Link on Payouts"}</span></div>
+      <div className="account-detail-item"><small>Payout connection</small><b>{user.payoutMethod?.provider ? user.payoutMethod.provider.toUpperCase() : "Not linked yet"}</b><span>{user.payoutMethod?.subaccountCode || user.payoutMethod?.paypalEmail || user.payoutMethod?.intasendWalletId || "Configure on Payouts"}</span></div>
     </div>
 
     {!user.emailVerified && (
@@ -780,22 +821,28 @@ function MyAccountPage({
 }
 
 function PayoutsPage({
-  user, t, onNavigate, onUserUpdated, onNotice,
+  user, providers, t, onNavigate, onUserUpdated, onNotice,
 }: {
-  user: User | null; locale: Locale; t: typeof copy.en; onNavigate: (to: string) => void;
+  user: User | null; locale: Locale; providers: ProviderStatusMap | null; t: typeof copy.en; onNavigate: (to: string) => void;
   onUserUpdated: (user: User) => void; onNotice: (message: string, isError?: boolean) => void;
 }) {
   const [items, setItems] = useState<Campaign[]>([]);
   const [loading, setLoading] = useState(Boolean(user));
+  const [activeProvider, setActiveProvider] = useState<PaymentGateway>(user?.payoutMethod?.provider ?? "intasend");
   const [channel, setChannel] = useState<PayoutChannel>(user?.payoutMethod?.channel ?? "mpesa");
   const [accountLabel, setAccountLabel] = useState(user?.payoutMethod?.accountLabel ?? "");
   const [subaccountCode, setSubaccountCode] = useState(user?.payoutMethod?.subaccountCode ?? "");
+  const [intasendWalletId, setIntasendWalletId] = useState(user?.payoutMethod?.intasendWalletId ?? "");
+  const [paypalEmail, setPaypalEmail] = useState(user?.payoutMethod?.paypalEmail ?? "");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    if (user?.payoutMethod?.provider) setActiveProvider(user.payoutMethod.provider);
     setChannel(user?.payoutMethod?.channel ?? "mpesa");
     setAccountLabel(user?.payoutMethod?.accountLabel ?? "");
     setSubaccountCode(user?.payoutMethod?.subaccountCode ?? "");
+    setIntasendWalletId(user?.payoutMethod?.intasendWalletId ?? "");
+    setPaypalEmail(user?.payoutMethod?.paypalEmail ?? "");
     if (!user) { setLoading(false); return; }
     setLoading(true);
     api<{ campaigns: Campaign[] }>("/api/dashboard/campaigns")
@@ -805,7 +852,42 @@ function PayoutsPage({
   }, [user]);
 
   const totalPaid = useMemo(() => items.reduce((sum, item) => sum + item.raisedMinor, 0), [items]);
+  const totalPaidUsd = useMemo(() => items.reduce((sum, item) => sum + (item.raisedUsdMinor ?? 0), 0), [items]);
   const totalPledged = useMemo(() => items.reduce((sum, item) => sum + item.pledgedMinor, 0), [items]);
+
+  const linkIntaSend = async (event: FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      const response = await api<{ user: User; message: string }>("/api/payout/intasend/link", {
+        method: "POST",
+        body: JSON.stringify({ intasendWalletId: intasendWalletId.trim(), accountLabel }),
+      });
+      onUserUpdated(response.user);
+      onNotice(response.message);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : "Could not link IntaSend payout preference.", true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const linkPayPal = async (event: FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      const response = await api<{ user: User; message: string }>("/api/payout/paypal/link", {
+        method: "POST",
+        body: JSON.stringify({ paypalEmail: paypalEmail.trim(), accountLabel }),
+      });
+      onUserUpdated(response.user);
+      onNotice(response.message);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : "Could not link PayPal payout email.", true);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const linkPaystackSubaccount = async (event: FormEvent) => {
     event.preventDefault();
@@ -824,15 +906,17 @@ function PayoutsPage({
     }
   };
 
-  const unlinkSubaccount = async () => {
+  const unlinkPayout = async () => {
     setSaving(true);
     try {
-      const response = await api<{ user: User }>("/api/payout/paystack/link", { method: "DELETE" });
+      const response = await api<{ user: User }>("/api/payout/link", { method: "DELETE" });
       onUserUpdated(response.user);
       setSubaccountCode("");
-      onNotice("Paystack subaccount unlinked.");
+      setIntasendWalletId("");
+      setPaypalEmail("");
+      onNotice("Payout connection unlinked.");
     } catch (e) {
-      onNotice(e instanceof Error ? e.message : "Could not unlink subaccount.", true);
+      onNotice(e instanceof Error ? e.message : "Could not unlink payout connection.", true);
     } finally {
       setSaving(false);
     }
@@ -840,11 +924,11 @@ function PayoutsPage({
 
   if (!user) {
     return <main className="content-page narrow-page">
-      <div className="eyebrow">PAYSTACK KENYA · KES</div>
+      <div className="eyebrow">INTASEND · PAYPAL · PAYSTACK</div>
       <h1>{t.payouts}<span className="heading-period">.</span></h1>
       <div className="empty-state">
-        <h2>Sign in to manage payouts &amp; Paystack onboarding.</h2>
-        <p>Direct-to-organizer Paystack payouts are private to each organizer account.</p>
+        <h2>Sign in to connect payouts &amp; payment gateways.</h2>
+        <p>Support local M-Pesa/cards with IntaSend (no company registration needed), international USD with PayPal, or Paystack Kenya subaccounts.</p>
         <div className="guest-cta-actions" style={{ justifyContent: "center", marginTop: 18 }}>
           <button className="button button-outline" onClick={() => onNavigate("/login")}>{t.login}</button>
           <button className="button button-green" onClick={() => onNavigate("/signup")}>{t.register}</button>
@@ -853,74 +937,139 @@ function PayoutsPage({
     </main>;
   }
 
+  const linkedProvider = user.payoutMethod?.provider ?? (user.payoutMethod?.subaccountCode ? "paystack" : undefined);
   const subaccountStatus = user.payoutMethod?.verificationStatus;
-  const subaccountLabel = subaccountStatus === "verified"
-    ? "Verified with Paystack"
+  const statusLabel = subaccountStatus === "verified"
+    ? "API Ready & Linked"
     : subaccountStatus === "pending_api_check"
-      ? "Pending Paystack API check"
+      ? "Saved (Pending .env API keys)"
       : "Not linked yet";
 
   return <main className="content-page narrow-page">
-    <div className="eyebrow">PAYSTACK KENYA · DIRECT PAYOUTS</div>
+    <div className="eyebrow">INTASEND (KES) · PAYPAL (USD) · PAYSTACK (KES)</div>
     <h1>{t.payouts}<span className="heading-period">.</span></h1>
-    <p className="muted">Umoja never holds or pools campaign funds. Link your own Paystack Kenya subaccount so verified contributions settle directly to you in KES.</p>
+    <p className="muted">Choose how you accept contributions and keep personal identities private. Individuals without a registered business can start immediately with IntaSend or PayPal.</p>
 
     <div className="payout-summary-grid">
-      <div className="payout-status-card"><small>Paystack subaccount</small><b>{subaccountLabel}</b><span>{user.payoutMethod?.subaccountCode ? `Linked: ${user.payoutMethod.subaccountCode}` : "Required for live checkout"}</span></div>
-      <div className="payout-status-card"><small>Confirmed paid (KES)</small><b>{money(totalPaid)}</b><span>Direct settlement when active</span></div>
+      <div className="payout-status-card">
+        <small>Active payout link</small>
+        <b>{linkedProvider ? `${linkedProvider.toUpperCase()} · ${statusLabel}` : "Not linked yet"}</b>
+        <span>{user.payoutMethod?.subaccountCode || user.payoutMethod?.paypalEmail || user.payoutMethod?.intasendWalletId || "Optional for IntaSend, required for Paystack"}</span>
+      </div>
+      <div className="payout-status-card">
+        <small>Confirmed paid</small>
+        <b>{money(totalPaid, "KES")}</b>
+        <span>{totalPaidUsd > 0 ? `+ ${money(totalPaidUsd, "USD")} diaspora USD` : "KES verified settlements"}</span>
+      </div>
       <div className="payout-status-card"><small>Pledged separately (KES)</small><b>{money(totalPledged)}</b><span>Non-payment commitments only</span></div>
     </div>
 
-    <section className="create-form paystack-steps-card">
-      <div className="form-section-label"><span>01</span> ONBOARD DIRECTLY ON PAYSTACK KENYA</div>
-      <ol className="paystack-step-list">
-        <li><b>Create or sign into Paystack Kenya:</b> Complete merchant KYC and add your Kenyan M-Pesa or bank settlement account directly on Paystack (never upload ID documents to Umoja).</li>
-        <li><b>Copy your Subaccount Code:</b> In Paystack Dashboard → <i>Subaccounts</i>, copy your code starting with <code>ACCT_</code>.</li>
-        <li><b>Link below:</b> Paste your <code>ACCT_...</code> code below so Umoja verifies and attaches it privately to your payouts.</li>
-      </ol>
-      <div className="guest-cta-actions">
-        <a className="button button-outline" href="https://dashboard.paystack.com/#/signup" target="_blank" rel="noreferrer">Open Paystack Dashboard ↗</a>
-      </div>
-    </section>
+    <div className="gateway-tabs" role="tablist" aria-label="Payment gateway setup">
+      <button type="button" role="tab" aria-selected={activeProvider === "intasend"} className={`gateway-tab ${activeProvider === "intasend" ? "active" : ""}`} onClick={() => setActiveProvider("intasend")}>
+        <b>IntaSend · KES</b>
+        <small>{providers?.intasend.configured ? `Ready (${providers.intasend.mode})` : "No company papers needed"}</small>
+      </button>
+      <button type="button" role="tab" aria-selected={activeProvider === "paypal"} className={`gateway-tab ${activeProvider === "paypal" ? "active" : ""}`} onClick={() => setActiveProvider("paypal")}>
+        <b>PayPal · USD</b>
+        <small>{providers?.paypal.configured ? `Ready (${providers.paypal.mode})` : "Diaspora USD checkout"}</small>
+      </button>
+      <button type="button" role="tab" aria-selected={activeProvider === "paystack"} className={`gateway-tab ${activeProvider === "paystack" ? "active" : ""}`} onClick={() => setActiveProvider("paystack")}>
+        <b>Paystack · KES</b>
+        <small>{providers?.paystack.configured ? `Ready (${providers.paystack.mode})` : "Requires ACCT_ subaccount"}</small>
+      </button>
+    </div>
 
-    <form className="create-form" onSubmit={(e) => void linkPaystackSubaccount(e)}>
-      <div className="form-section-label"><span>02</span> LINK &amp; VERIFY PAYSTACK SUBACCOUNT</div>
-      <label>Paystack Subaccount Code (ACCT_...)
-        <input
-          value={subaccountCode}
-          onChange={(e) => setSubaccountCode(e.target.value)}
-          required
-          pattern="^ACCT_[A-Za-z0-9]+$"
-          placeholder="ACCT_xxxxxxxxxxxx"
-        />
-      </label>
-      <div className="field-pair">
-        <label>Settlement channel
-          <select value={channel} onChange={(e) => setChannel(e.target.value as PayoutChannel)}>
-            <option value="mpesa">M-Pesa mobile money (KES)</option>
-            <option value="bank">Kenyan bank transfer (KES)</option>
-            <option value="card_subaccount">Paystack Subaccount / Card settlement</option>
-          </select>
-        </label>
-        <label>Internal label (optional, private)
-          <input value={accountLabel} onChange={(e) => setAccountLabel(e.target.value)} maxLength={80} placeholder="e.g. Family wedding M-Pesa" />
-        </label>
-      </div>
-      <div className="guest-cta-actions" style={{ marginTop: 14 }}>
-        <button className="button button-green" disabled={saving}>{saving ? "Verifying…" : "Verify & link Paystack subaccount"}<span>↗</span></button>
-        {user.payoutMethod?.subaccountCode && (
-          <button type="button" className="button button-outline" disabled={saving} onClick={() => void unlinkSubaccount()}>Unlink subaccount</button>
-        )}
-      </div>
-      {user.payoutMethod?.subaccountCode && (
-        <p className="privacy-note">
-          Linked code: <b>{user.payoutMethod.subaccountCode}</b> · Status: <b>{subaccountLabel}</b>
-          {user.payoutMethod.businessName ? ` · ${user.payoutMethod.businessName}` : ""}
-          {user.payoutMethod.settlementBank ? ` (${user.payoutMethod.settlementBank})` : ""}
-          {` · updated ${dateLabel(user.payoutMethod.updatedAt)}`}
-        </p>
-      )}
-    </form>
+    {activeProvider === "intasend" && (
+      <form className="create-form" onSubmit={(e) => void linkIntaSend(e)}>
+        <div className="form-section-label"><span>01</span> INTASEND (M-PESA &amp; CARDS FOR KENYAN INDIVIDUALS)</div>
+        <ol className="paystack-step-list">
+          <li><b>Sign up on IntaSend as an individual:</b> Verify with National ID &amp; personal M-Pesa/bank on <code>intasend.com</code> — no corporate registration certificate required.</li>
+          <li><b>Copy keys into <code>.env</code>:</b> Add <code>INTASEND_PUBLIC_KEY</code>, <code>INTASEND_SECRET_KEY</code>, and <code>INTASEND_WEBHOOK_CHALLENGE</code>, and point webhooks to <code>/api/payments/intasend/webhook</code>.</li>
+          <li><b>Optional Wallet ID:</b> Paste an IntaSend Wallet ID below or leave blank to use your main IntaSend settlement wallet.</li>
+        </ol>
+        <div className="guest-cta-actions" style={{ marginBottom: 14 }}>
+          <a className="button button-outline" href="https://sandbox.intasend.com/register/" target="_blank" rel="noreferrer">Open IntaSend Sandbox ↗</a>
+          <a className="button button-outline" href="https://payment.intasend.com/register/" target="_blank" rel="noreferrer">Open IntaSend Live ↗</a>
+        </div>
+        <div className="field-pair">
+          <label>IntaSend Wallet ID (optional)
+            <input value={intasendWalletId} onChange={(e) => setIntasendWalletId(e.target.value)} pattern="^[A-Za-z0-9_-]{4,64}$" placeholder="Optional wallet ID (leave blank for default)" />
+          </label>
+          <label>Internal label (optional, private)
+            <input value={accountLabel} onChange={(e) => setAccountLabel(e.target.value)} maxLength={80} placeholder="e.g. M-Pesa individual wallet" />
+          </label>
+        </div>
+        <div className="guest-cta-actions" style={{ marginTop: 14 }}>
+          <button className="button button-green" disabled={saving}>{saving ? "Saving…" : "Save IntaSend payout preference"}<span>↗</span></button>
+          {user.payoutMethod && <button type="button" className="button button-outline" disabled={saving} onClick={() => void unlinkPayout()}>Unlink</button>}
+        </div>
+      </form>
+    )}
+
+    {activeProvider === "paypal" && (
+      <form className="create-form" onSubmit={(e) => void linkPayPal(e)}>
+        <div className="form-section-label"><span>01</span> PAYPAL (INTERNATIONAL &amp; DIASPORA USD)</div>
+        <ol className="paystack-step-list">
+          <li><b>Create a PayPal Developer App:</b> Visit <code>developer.paypal.com</code> → Apps &amp; Credentials → copy <b>Client ID</b> and <b>Secret</b>.</li>
+          <li><b>Configure <code>.env</code>:</b> Set <code>PAYPAL_CLIENT_ID</code>, <code>PAYPAL_CLIENT_SECRET</code>, <code>PAYPAL_WEBHOOK_ID</code>, and <code>PAYPAL_ENV=sandbox</code> (or <code>live</code>).</li>
+          <li><b>Kenyan USD rule:</b> Kenyan PayPal accounts hold balances in <b>USD</b> and withdraw to M-Pesa or Equity/local bank. Your PayPal email below stays strictly private.</li>
+        </ol>
+        <div className="guest-cta-actions" style={{ marginBottom: 14 }}>
+          <a className="button button-outline" href="https://developer.paypal.com/dashboard/" target="_blank" rel="noreferrer">Open PayPal Developer Dashboard ↗</a>
+        </div>
+        <div className="field-pair">
+          <label>Private PayPal payout email (USD)
+            <input type="email" value={paypalEmail} onChange={(e) => setPaypalEmail(e.target.value)} required placeholder="you@example.com" />
+          </label>
+          <label>Internal label (optional, private)
+            <input value={accountLabel} onChange={(e) => setAccountLabel(e.target.value)} maxLength={80} placeholder="e.g. Diaspora USD account" />
+          </label>
+        </div>
+        <div className="guest-cta-actions" style={{ marginTop: 14 }}>
+          <button className="button button-green" disabled={saving}>{saving ? "Saving…" : "Link PayPal USD email"}<span>↗</span></button>
+          {user.payoutMethod && <button type="button" className="button button-outline" disabled={saving} onClick={() => void unlinkPayout()}>Unlink</button>}
+        </div>
+      </form>
+    )}
+
+    {activeProvider === "paystack" && (
+      <>
+        <section className="create-form paystack-steps-card">
+          <div className="form-section-label"><span>01</span> ONBOARD ON PAYSTACK KENYA</div>
+          <ol className="paystack-step-list">
+            <li><b>Starter or Registered Paystack Kenya:</b> Complete KYC directly on Paystack and configure Kenyan M-Pesa or bank settlement (never upload ID documents to Umoja).</li>
+            <li><b>Copy your Subaccount Code:</b> In Paystack Dashboard → <i>Subaccounts</i>, copy your code starting with <code>ACCT_</code>.</li>
+            <li><b>Configure <code>.env</code>:</b> Set <code>PAYSTACK_SECRET_KEY</code>, <code>PAYSTACK_WEBHOOK_SECRET</code>, and <code>PAYSTACK_KENYA_VERIFIED=true</code> when ready.</li>
+          </ol>
+          <div className="guest-cta-actions">
+            <a className="button button-outline" href="https://dashboard.paystack.com/#/signup" target="_blank" rel="noreferrer">Open Paystack Dashboard ↗</a>
+          </div>
+        </section>
+
+        <form className="create-form" onSubmit={(e) => void linkPaystackSubaccount(e)}>
+          <div className="form-section-label"><span>02</span> LINK &amp; VERIFY PAYSTACK SUBACCOUNT</div>
+          <label>Paystack Subaccount Code (ACCT_...)
+            <input value={subaccountCode} onChange={(e) => setSubaccountCode(e.target.value)} required pattern="^ACCT_[A-Za-z0-9]+$" placeholder="ACCT_xxxxxxxxxxxx" />
+          </label>
+          <div className="field-pair">
+            <label>Settlement channel
+              <select value={channel} onChange={(e) => setChannel(e.target.value as PayoutChannel)}>
+                <option value="mpesa">M-Pesa mobile money (KES)</option>
+                <option value="bank">Kenyan bank transfer (KES)</option>
+                <option value="card_subaccount">Paystack Subaccount / Card settlement</option>
+              </select>
+            </label>
+            <label>Internal label (optional, private)
+              <input value={accountLabel} onChange={(e) => setAccountLabel(e.target.value)} maxLength={80} placeholder="e.g. Family wedding M-Pesa" />
+            </label>
+          </div>
+          <div className="guest-cta-actions" style={{ marginTop: 14 }}>
+            <button className="button button-green" disabled={saving}>{saving ? "Verifying…" : "Verify & link Paystack subaccount"}<span>↗</span></button>
+            {user.payoutMethod && <button type="button" className="button button-outline" disabled={saving} onClick={() => void unlinkPayout()}>Unlink</button>}
+          </div>
+        </form>
+      </>
+    )}
 
     <section className="detail-section">
       <h2>Fundraiser payout ledger</h2>
@@ -929,7 +1078,7 @@ function PayoutsPage({
           {items.map((c) => (
             <div className="dashboard-row" key={c.id}>
               <span className="row-title"><b>{c.title}</b><small>{c.status} · Ends {dateLabel(c.endsOn)}</small></span>
-              <span className="row-raised">{money(c.raisedMinor)}<small>{money(c.pledgedMinor)} pledged</small></span>
+              <span className="row-raised">{money(c.raisedMinor)}{(c.raisedUsdMinor ?? 0) > 0 && <small>+ {money(c.raisedUsdMinor!, "USD")} USD</small>}<small>{money(c.pledgedMinor)} pledged</small></span>
             </div>
           ))}
         </div>
@@ -1001,8 +1150,10 @@ function AdminTools({ onNotice }: { onNotice: (message: string, isError?: boolea
   </section>;
 }
 
-function CampaignDetail({ campaign, viewer, defaultAnonymous, locale, t, onBack, onRefresh, onNotice }: { campaign: Campaign; viewer: User | null; defaultAnonymous: boolean; locale: Locale; t: typeof copy.en; onBack: () => void; onRefresh: () => void; onNotice: (message: string, isError?: boolean) => void }) {
+function CampaignDetail({ campaign, viewer, providers, defaultAnonymous, locale, t, onBack, onRefresh, onNotice }: { campaign: Campaign; viewer: User | null; providers: ProviderStatusMap | null; defaultAnonymous: boolean; locale: Locale; t: typeof copy.en; onBack: () => void; onRefresh: () => void; onNotice: (message: string, isError?: boolean) => void }) {
   const [amount, setAmount] = useState("");
+  const [payMethod, setPayMethod] = useState<PaymentGateway>("intasend");
+  const [phoneNumber, setPhoneNumber] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [anonymous, setAnonymous] = useState(defaultAnonymous);
@@ -1031,12 +1182,25 @@ function CampaignDetail({ campaign, viewer, defaultAnonymous, locale, t, onBack,
     if (isOrganizer) void api<{ pledges: PledgeEntry[] }>(`/api/campaigns/${campaign.id}/pledges`).then((r) => setPledgeEntries(r.pledges)).catch(() => undefined);
   }, [campaign.id, isOrganizer]);
 
+  const selectedGatewayInfo = providers?.[payMethod];
+  const donateCurrency: CurrencyCode = payMethod === "paypal" ? "USD" : "KES";
+  const presets = payMethod === "paypal" ? [10, 25, 50] : [500, 1000, 2500];
+
   const donate = async (event: FormEvent) => {
     event.preventDefault();
     try {
       const response = await api<{ status: string; authorizationUrl?: string }>(`/api/campaigns/${campaign.id}/contributions/checkout`, {
         method: "POST",
-        body: JSON.stringify({ amountMinor: Math.round(Number(amount) * 100), email, displayName, anonymous, tribute }),
+        body: JSON.stringify({
+          amountMinor: Math.round(Number(amount) * 100),
+          email,
+          displayName,
+          anonymous,
+          tribute,
+          provider: payMethod,
+          currency: donateCurrency,
+          phoneNumber: payMethod === "intasend" ? phoneNumber.trim() : undefined,
+        }),
       });
       if (response.authorizationUrl) {
         window.location.assign(response.authorizationUrl);
@@ -1136,21 +1300,40 @@ function CampaignDetail({ campaign, viewer, defaultAnonymous, locale, t, onBack,
           <form className="comment-form" onSubmit={(e) => void addComment(e)}><h3>Leave a kind word</h3><div className="field-pair"><input aria-label={t.name} value={commentName} onChange={(e) => setCommentName(e.target.value)} placeholder={t.name} required /><input aria-label="Message" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Write a message…" required /></div><button className="button button-outline">Share message</button></form>
         </section>}
       </div>
-      {campaign.status === "published" ? <aside className="give-card"><div className="eyebrow">BE PART OF THIS MOMENT</div><h2>{money(campaign.raisedMinor)} <span>raised</span></h2><div className="progress-track large"><span style={{ width: `${percent}%` }} /></div><div className="give-meta"><span><b>{percent}%</b> of {money(campaign.targetMinor)}</span><span>{campaign.contributionCount} supporters</span></div>
+      {campaign.status === "published" ? <aside className="give-card"><div className="eyebrow">BE PART OF THIS MOMENT</div><h2>{money(campaign.raisedMinor)} <span>raised</span></h2>{(campaign.raisedUsdMinor ?? 0) > 0 && <div className="pledged-summary">+ {money(campaign.raisedUsdMinor!, "USD")} USD from diaspora PayPal</div>}<div className="progress-track large"><span style={{ width: `${percent}%` }} /></div><div className="give-meta"><span><b>{percent}%</b> of {money(campaign.targetMinor)}</span><span>{campaign.contributionCount} supporters</span></div>
           {campaign.pledgeCount > 0 && <div className="pledged-summary">{money(campaign.pledgedMinor)} pledged ({campaign.pledgeCount}) — tracked separately</div>}
-        <p className="payment-note">{t.liveOff}</p>
+        <p className="payment-note">
+          {selectedGatewayInfo?.configured
+            ? `${selectedGatewayInfo.label} (${selectedGatewayInfo.mode}) is active in ${donateCurrency}.`
+            : `${selectedGatewayInfo?.label ?? payMethod.toUpperCase()} checkout requires its API keys in .env before accepting real payments.`}
+        </p>
         <form onSubmit={(e) => void (pledging ? pledge(e) : donate(e))}>
-          <div className="amount-choices">{[500, 1000, 2500].map((value) => <button type="button" key={value} className={`amount-chip ${Number(amount) === value ? "picked" : ""}`} onClick={() => setAmount(String(value))}>{money(value * 100)}</button>)}</div>
-          <label className="compact-label">{t.amount}<div className="input-prefix"><span>KES</span><input type="number" min="1" required value={amount} onChange={(e) => setAmount(e.target.value)} /></div></label>
+          {!pledging && (
+            <div className="gateway-choice-row" role="group" aria-label="Payment method">
+              {(["intasend", "paypal", "paystack"] as PaymentGateway[]).map((gw) => (
+                <button
+                  type="button"
+                  key={gw}
+                  className={`gateway-pill ${payMethod === gw ? "picked" : ""}`}
+                  onClick={() => setPayMethod(gw)}
+                >
+                  {gw === "intasend" ? "IntaSend · KES" : gw === "paypal" ? "PayPal · USD" : "Paystack · KES"}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="amount-choices">{presets.map((value) => <button type="button" key={value} className={`amount-chip ${Number(amount) === value ? "picked" : ""}`} onClick={() => setAmount(String(value))}>{money(value * 100, pledging ? "KES" : donateCurrency)}</button>)}</div>
+          <label className="compact-label">{pledging ? t.amount : `Contribution (${donateCurrency})`}<div className="input-prefix"><span>{pledging ? "KES" : donateCurrency}</span><input type="number" min="1" step={donateCurrency === "USD" && !pledging ? "0.01" : "1"} required value={amount} onChange={(e) => setAmount(e.target.value)} /></div></label>
+          {!pledging && payMethod === "intasend" && <label className="compact-label">M-Pesa number (optional, 2547...)<input type="tel" value={phoneNumber} onChange={(e) => setPhoneNumber(e.target.value)} placeholder="254712345678" /></label>}
           <label className="compact-label">{t.name}<input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Name to display" /></label>
           {!pledging && <label className="compact-label">{t.email}<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t.emailPlaceholder} /></label>}
           <label className="compact-label">{t.message}<textarea rows={2} value={tribute} onChange={(e) => setTribute(e.target.value)} placeholder="Share a kind word…" /></label>
           {!pledging && <label className="checkbox-line"><input type="checkbox" checked={anonymous} onChange={(e) => setAnonymous(e.target.checked)} />{t.anonymous}</label>}
-          <button className="button button-green full-width">{pledging ? t.pledgeSubmit : t.donate}<span>↗</span></button>
+          <button className="button button-green full-width">{pledging ? t.pledgeSubmit : `Continue with ${payMethod === "intasend" ? "IntaSend" : payMethod === "paypal" ? "PayPal (USD)" : "Paystack"}`}<span>↗</span></button>
           <button type="button" className="pledge-link" onClick={() => setPledging(!pledging)}>{pledging ? "Give money instead" : "Can't give now? Make a non-payment pledge"}</button>
           {pledging && <p className="pledge-disclaimer">{t.amountOnly}</p>}
         </form>
-        <div className="give-foot"><span>♧</span> Your kindness stays in your hands. Giving is currently unavailable.</div>
+        <div className="give-foot"><span>♧</span> {selectedGatewayInfo?.configured ? "Protected checkout powered by verified gateway webhooks." : "Non-payment pledges work now; configure gateway keys in .env to enable checkout."}</div>
         <button className="share-link" onClick={() => { void navigator.clipboard?.writeText(window.location.href); onNotice(t.copied); }}>{t.copyLink}　↗</button>
         <button className="report-link" onClick={() => setShowReport(!showReport)}>{t.report}</button>
         {showReport && <form className="report-form" onSubmit={(e) => void report(e)}><textarea value={reportReason} onChange={(e) => setReportReason(e.target.value)} placeholder={t.reportReason} required minLength={10} rows={3} /><button className="button button-outline full-width">{t.sendReport}</button></form>}

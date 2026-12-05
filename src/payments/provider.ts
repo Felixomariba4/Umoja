@@ -1,15 +1,24 @@
+import { CurrencyCode, PaymentGateway } from "../domain/types.js";
+
 export interface CheckoutRequest {
   reference: string;
   amountMinor: number;
-  currency: "KES";
+  currency: CurrencyCode;
   email: string;
   campaignId: string;
+  provider?: PaymentGateway;
   subaccountCode?: string;
+  walletId?: string;
+  paypalEmail?: string;
+  phoneNumber?: string;
+  returnUrl?: string;
+  cancelUrl?: string;
 }
 export interface CheckoutResult {
   status: "blocked" | "ready";
   message: string;
   authorizationUrl?: string;
+  providerOrderId?: string;
   reference: string;
 }
 export interface SubaccountVerificationResult {

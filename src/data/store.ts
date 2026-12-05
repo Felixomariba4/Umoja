@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Campaign, Contribution, Pledge, Report, User } from "../domain/types.js";
+import { Campaign, Contribution, CurrencyCode, PaymentGateway, Pledge, Report, User } from "../domain/types.js";
 import { EmailOtpChallenge, PostgresPersistence } from "./postgres.js";
 
 /**
@@ -14,7 +14,7 @@ export class Store {
   contributions = new Map<string, Contribution>();
   pledges = new Map<string, Pledge>();
   reports = new Map<string, Report>();
-  paymentAttempts = new Map<string, { reference: string; contributionId: string; amountMinor: number; currency: "KES" }>();
+  paymentAttempts = new Map<string, { reference: string; contributionId: string; amountMinor: number; currency: CurrencyCode; provider?: PaymentGateway; providerOrderId?: string }>();
   processedWebhooks = new Set<string>();
   emailOtps = new Map<string, EmailOtpChallenge>();
   auditLog: { id: string; actorUserId: string | null; action: string; targetType: string; targetId: string; createdAt: string }[] = [];

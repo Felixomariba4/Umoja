@@ -2,16 +2,21 @@ export type Role = "organizer" | "contributor" | "admin";
 export type CampaignStatus = "draft" | "published" | "hidden" | "suspended";
 export type RecipientType = "organizer" | "beneficiary" | "organization";
 export type Visibility = "public" | "unlisted";
-export type PayoutChannel = "mpesa" | "bank" | "card_subaccount";
+export type PaymentGateway = "paystack" | "intasend" | "paypal";
+export type CurrencyCode = "KES" | "USD";
+export type PayoutChannel = "mpesa" | "bank" | "card_subaccount" | "intasend_wallet" | "paypal_email";
 export type PaystackSubaccountStatus = "pending_api_check" | "verified" | "failed";
 
 export interface PayoutMethodPreference {
+  provider?: PaymentGateway;
   channel: PayoutChannel;
   accountLabel?: string;
-  settlementCurrency: "KES";
+  settlementCurrency: CurrencyCode;
   subaccountCode?: string;
   businessName?: string;
   settlementBank?: string;
+  intasendWalletId?: string;
+  paypalEmail?: string;
   verificationStatus?: PaystackSubaccountStatus;
   updatedAt: string;
 }
@@ -76,7 +81,9 @@ export interface Contribution {
   userId: string | null;
   displayName: string | null;
   amountMinor: number;
-  currency: "KES";
+  currency: CurrencyCode;
+  provider?: PaymentGateway;
+  providerOrderId?: string;
   tribute: string;
   status: "pending" | "paid" | "failed";
   createdAt: string;

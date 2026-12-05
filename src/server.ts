@@ -19,6 +19,8 @@ import { CAMPAIGN_CATEGORIES, isValidCategorySelection, resolveCategoryFields } 
 import { UMOJA_RULES_VERSION, UMOJA_RULE_SECTIONS } from "./domain/rules.js";
 import { generateOtpCode, hashOtpCode, sendOtpEmail, verifyOtpHash } from "./notifications/otpService.js";
 import { PaystackProvider } from "./payments/paystackProvider.js";
+import { IntaSendProvider } from "./payments/intasendProvider.js";
+import { PayPalProvider } from "./payments/paypalProvider.js";
 import { processVerifiedWebhook } from "./payments/webhookProcessor.js";
 import { detectImageFormat } from "./storage/imageFormat.js";
 
@@ -32,6 +34,41 @@ const paymentProvider = new PaystackProvider(
   process.env.PAYSTACK_SECRET_KEY ?? "",
   process.env.PAYSTACK_WEBHOOK_SECRET ?? "",
 );
+const intaSendProvider = new IntaSendProvider(
+  process.env.INTASEND_PUBLIC_KEY ?? "",
+  process.env.INTASEND_SECRET_KEY ?? "",
+  process.env.INTASEND_WEBHOOK_CHALLENGE ?? "",
+);
+const payPalProvider = new PayPalProvider(
+  process.env.PAYPAL_CLIENT_ID ?? "",
+  process.env.PAYPAL_CLIENT_SECRET ?? "",
+  process.env.PAYPAL_WEBHOOK_ID ?? "",
+  process.env.PAYPAL_ENV === "live" ? "live" : "sandbox",
+);
+
+function paymentProviderStatuses() {
+  const paystackReady = Boolean(process.env.PAYSTACK_KENYA_VERIFIED === "true" && process.env.PAYSTACK_SECRET_KEY);
+  return {
+    intasend: {
+      configured: intaSendProvider.isConfigured,
+      mode: intaSendProvider.mode,
+      currency: "KES" as const,
+      label: "IntaSend (M-Pesa & Cards)",
+    },
+    paypal: {
+      configured: payPalProvider.isConfigured,
+      mode: payPalProvider.mode,
+      currency: "USD" as const,
+      label: "PayPal (Diaspora USD)",
+    },
+    paystack: {
+      configured: paystackReady,
+      mode: paystackReady ? ((process.env.PAYSTACK_SECRET_KEY ?? "").startsWith("sk_live_") ? "live" : "sandbox") : "unconfigured",
+      currency: "KES" as const,
+      label: "Paystack Kenya (Direct ACCT_)",
+    },
+  };
+}
 
 // Persist state before returning successful API responses when PostgreSQL is configured.
 app.use((_req, res, next) => {
@@ -94,7 +131,8 @@ function errorHandler(error: unknown, _req: Request, res: Response, _next: NextF
 function safeCampaign(campaign: Campaign, includePrivate = false) {
   return sanitizeCampaignView({
     ...campaign,
-    raisedMinor: confirmedRaisedMinor(campaign.id, store.contributions.values()),
+    raisedMinor: confirmedRaisedMinor(campaign.id, store.contributions.values(), "KES"),
+    raisedUsdMinor: confirmedRaisedMinor(campaign.id, store.contributions.values(), "USD"),
     contributionCount: [...store.contributions.values()].filter((item) => item.campaignId === campaign.id && item.status === "paid").length,
     pledgedMinor: [...store.pledges.values()].filter((pledge) => pledge.campaignId === campaign.id).reduce((sum, pledge) => sum + pledge.amountMinor, 0),
     pledgeCount: [...store.pledges.values()].filter((pledge) => pledge.campaignId === campaign.id).length,
@@ -125,11 +163,40 @@ function sessionCookie(token: string, clear = false) {
   return `umoja_session=${clear ? "" : encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${clear ? 0 : 60 * 60 * 24 * 14}${secure}`;
 }
 
-app.get("/api/health", (_req, res) => res.json({
-  status: "ok",
-  persistence: store.persistenceMode,
-  payments: "disabled-pending-launch-approval",
-}));
+function applyWebhookOutcome(
+  res: Response,
+  auditLabel: string,
+  verified: { eventId?: string; eventType?: string; reference?: string; amount?: unknown; currency?: unknown },
+) {
+  if (!verified.eventId) return res.status(200).json({ received: true });
+  if (store.processedWebhooks.has(verified.eventId)) return res.status(200).json({ received: true, duplicate: true });
+  const outcome = processVerifiedWebhook({
+    eventId: verified.eventId,
+    eventType: String(verified.eventType ?? ""),
+    reference: verified.reference,
+    amount: verified.amount,
+    currency: verified.currency,
+  }, store.paymentAttempts, store.contributions, store.processedWebhooks);
+  if (outcome === "mismatch") return res.status(409).json({ error: "Payment does not reconcile with the recorded attempt." });
+  if (outcome === "duplicate") return res.status(200).json({ received: true, duplicate: true });
+  store.recordAudit(null, auditLabel, "webhook_event", verified.eventId);
+  return res.status(200).json({ received: true, ignored: outcome === "ignored" });
+}
+
+app.get("/api/health", (_req, res) => {
+  const providers = paymentProviderStatuses();
+  const anyLiveOrSandbox = providers.intasend.configured || providers.paypal.configured || providers.paystack.configured;
+  res.json({
+    status: "ok",
+    persistence: store.persistenceMode,
+    payments: anyLiveOrSandbox ? "configured" : "disabled-pending-launch-approval",
+    providers,
+  });
+});
+
+app.get("/api/payments/providers", (_req, res) => {
+  res.json({ providers: paymentProviderStatuses() });
+});
 
 // Verify the HMAC over the exact request bytes, not a JSON reserialization.
 app.post("/api/payments/paystack/webhook", express.raw({ type: "application/json", limit: "256kb" }), (req, res) => {
@@ -137,20 +204,47 @@ app.post("/api/payments/paystack/webhook", express.raw({ type: "application/json
   const verified = paymentProvider.verifyWebhook(raw, req.header("x-paystack-signature"));
   if (!verified.valid) return res.status(401).json({ error: "Invalid webhook signature." });
   if (!verified.eventId) return res.status(200).json({ received: true });
-  if (store.processedWebhooks.has(verified.eventId)) return res.status(200).json({ received: true, duplicate: true });
   let event: any;
   try { event = JSON.parse(raw); } catch { return res.status(400).json({ error: "Malformed event." }); }
-  const outcome = processVerifiedWebhook({
+  return applyWebhookOutcome(res, `payment_webhook:${String(event.event)}`, {
     eventId: verified.eventId,
     eventType: String(event.event ?? ""),
     reference: event.data?.reference,
     amount: event.data?.amount,
     currency: event.data?.currency,
-  }, store.paymentAttempts, store.contributions, store.processedWebhooks);
-  if (outcome === "mismatch") return res.status(409).json({ error: "Payment does not reconcile with the recorded attempt." });
-  if (outcome === "duplicate") return res.status(200).json({ received: true, duplicate: true });
-  store.recordAudit(null, `payment_webhook:${String(event.event)}`, "webhook_event", verified.eventId);
-  res.status(200).json({ received: true, ignored: outcome === "ignored" });
+  });
+});
+
+app.post("/api/payments/intasend/webhook", express.raw({ type: "application/json", limit: "256kb" }), (req, res) => {
+  const raw = Buffer.isBuffer(req.body) ? req.body.toString("utf8") : "";
+  const verified = intaSendProvider.verifyWebhook(raw);
+  if (!verified.valid) return res.status(401).json({ error: "Invalid IntaSend webhook challenge." });
+  return applyWebhookOutcome(res, `intasend_webhook:${verified.eventType ?? "event"}`, {
+    eventId: verified.eventId,
+    eventType: verified.eventType,
+    reference: verified.reference,
+    amount: verified.amountMinor,
+    currency: verified.currency,
+  });
+});
+
+app.post("/api/payments/paypal/webhook", express.raw({ type: "application/json", limit: "256kb" }), async (req, res) => {
+  const raw = Buffer.isBuffer(req.body) ? req.body.toString("utf8") : "";
+  const verified = await payPalProvider.verifyWebhook({
+    "paypal-auth-algo": req.header("paypal-auth-algo"),
+    "paypal-cert-url": req.header("paypal-cert-url"),
+    "paypal-transmission-id": req.header("paypal-transmission-id"),
+    "paypal-transmission-sig": req.header("paypal-transmission-sig"),
+    "paypal-transmission-time": req.header("paypal-transmission-time"),
+  }, raw);
+  if (!verified.valid) return res.status(401).json({ error: "Invalid PayPal webhook signature." });
+  return applyWebhookOutcome(res, `paypal_webhook:${verified.eventType ?? "event"}`, {
+    eventId: verified.eventId,
+    eventType: verified.eventType,
+    reference: verified.reference,
+    amount: verified.amountMinor,
+    currency: verified.currency,
+  });
 });
 
 app.use(express.json({ limit: "256kb" }));
@@ -337,7 +431,8 @@ app.post("/api/payout/paystack/link", async (req, res) => {
     return res.status(400).json({ error: verification.message });
   }
   user.payoutMethod = {
-    channel: input.channel ?? user.payoutMethod?.channel ?? "mpesa",
+    provider: "paystack",
+    channel: input.channel ?? (user.payoutMethod?.channel === "bank" || user.payoutMethod?.channel === "card_subaccount" ? user.payoutMethod.channel : "mpesa"),
     accountLabel: input.accountLabel !== undefined ? (input.accountLabel || undefined) : user.payoutMethod?.accountLabel,
     settlementCurrency: "KES",
     subaccountCode: input.subaccountCode,
@@ -349,20 +444,64 @@ app.post("/api/payout/paystack/link", async (req, res) => {
   store.recordAudit(user.id, "paystack_subaccount_linked", "user", user.id);
   res.json({ user: publicUser(user), verification });
 });
-app.delete("/api/payout/paystack/link", (req, res) => {
+app.post("/api/payout/intasend/link", (req, res) => {
   if (!requireUser(req, res)) return;
   const user = currentUser(req)!;
-  if (user.payoutMethod) {
-    user.payoutMethod = {
-      channel: user.payoutMethod.channel,
-      accountLabel: user.payoutMethod.accountLabel,
-      settlementCurrency: "KES",
-      updatedAt: new Date().toISOString(),
-    };
-  }
-  store.recordAudit(user.id, "paystack_subaccount_unlinked", "user", user.id);
-  res.json({ user: publicUser(user) });
+  const input = z.object({
+    intasendWalletId: z.string().trim().regex(/^[a-zA-Z0-9_-]{4,64}$/, "Enter an IntaSend Wallet ID (4-64 letters/numbers) or leave blank to use platform settlement.").optional().or(z.literal("")),
+    accountLabel: z.string().trim().max(80).optional(),
+  }).parse(req.body);
+  const walletId = input.intasendWalletId ? input.intasendWalletId.trim() : undefined;
+  user.payoutMethod = {
+    provider: "intasend",
+    channel: "intasend_wallet",
+    accountLabel: input.accountLabel !== undefined ? (input.accountLabel || undefined) : user.payoutMethod?.accountLabel,
+    settlementCurrency: "KES",
+    intasendWalletId: walletId,
+    verificationStatus: intaSendProvider.isConfigured ? "verified" : "pending_api_check",
+    updatedAt: new Date().toISOString(),
+  };
+  store.recordAudit(user.id, "intasend_payout_linked", "user", user.id);
+  res.json({
+    user: publicUser(user),
+    message: intaSendProvider.isConfigured
+      ? "IntaSend KES payout preference linked."
+      : "Saved for onboarding preview. Configure INTASEND_PUBLIC_KEY and INTASEND_SECRET_KEY in .env to enable checkout.",
+  });
 });
+app.post("/api/payout/paypal/link", (req, res) => {
+  if (!requireUser(req, res)) return;
+  const user = currentUser(req)!;
+  const input = z.object({
+    paypalEmail: z.string().trim().email("Enter a valid PayPal email address.").max(254),
+    accountLabel: z.string().trim().max(80).optional(),
+  }).parse(req.body);
+  user.payoutMethod = {
+    provider: "paypal",
+    channel: "paypal_email",
+    accountLabel: input.accountLabel !== undefined ? (input.accountLabel || undefined) : user.payoutMethod?.accountLabel,
+    settlementCurrency: "USD",
+    paypalEmail: input.paypalEmail.toLowerCase(),
+    verificationStatus: payPalProvider.isConfigured ? "verified" : "pending_api_check",
+    updatedAt: new Date().toISOString(),
+  };
+  store.recordAudit(user.id, "paypal_payout_linked", "user", user.id);
+  res.json({
+    user: publicUser(user),
+    message: payPalProvider.isConfigured
+      ? "PayPal USD payout email linked privately to your account."
+      : "Saved for onboarding preview. Configure PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET in .env to enable USD checkout.",
+  });
+});
+const unlinkPayout = (req: Request, res: Response) => {
+  if (!requireUser(req, res)) return;
+  const user = currentUser(req)!;
+  user.payoutMethod = undefined;
+  store.recordAudit(user.id, "payout_link_removed", "user", user.id);
+  res.json({ user: publicUser(user) });
+};
+app.delete("/api/payout/paystack/link", unlinkPayout);
+app.delete("/api/payout/link", unlinkPayout);
 app.post("/api/auth/logout", (req, res) => {
   const token = cookieValue(req, "umoja_session");
   if (token) store.removeSession(token);
@@ -575,31 +714,87 @@ app.post("/api/campaigns/:id/contributions/checkout", async (req, res) => {
     displayName: z.string().trim().max(80).optional(),
     anonymous: z.boolean().default(false),
     tribute: z.string().trim().max(500).default(""),
+    provider: z.enum(["paystack", "intasend", "paypal"]).default("intasend"),
+    currency: z.enum(["KES", "USD"]).optional(),
+    phoneNumber: z.string().trim().max(20).optional(),
   }).parse(req.body);
+  const currency = input.provider === "paypal" ? "USD" : (input.currency ?? "KES");
   const reference = `umoja_${randomUUID().replace(/-/g, "")}`;
   const organizer = store.users.get(campaign.organizerId);
-  const verifiedSubaccount = organizer?.payoutMethod?.verificationStatus === "verified"
-    ? organizer.payoutMethod.subaccountCode
-    : undefined;
-  const result = await paymentProvider.initializeCheckout({
-    reference,
-    amountMinor: input.amountMinor,
-    currency: "KES",
-    email: input.email,
-    campaignId: campaign.id,
-    subaccountCode: verifiedSubaccount,
-  });
-  if (result.status === "blocked") return res.status(503).json({ status: "blocked", error: result.message });
+  const host = req.get("host");
+  const baseOrigin = host ? `${req.protocol}://${host}` : `http://localhost:${port}`;
+  const campaignUrl = `${baseOrigin}/campaign/${encodeURIComponent(campaign.id)}`;
+
+  const result = input.provider === "intasend"
+    ? await intaSendProvider.initializeCheckout({
+        reference,
+        amountMinor: input.amountMinor,
+        currency,
+        email: input.email,
+        campaignId: campaign.id,
+        provider: "intasend",
+        phoneNumber: input.phoneNumber || undefined,
+        walletId: organizer?.payoutMethod?.provider === "intasend" ? organizer.payoutMethod.intasendWalletId : undefined,
+        returnUrl: `${campaignUrl}?payment=intasend&reference=${encodeURIComponent(reference)}`,
+      })
+    : input.provider === "paypal"
+      ? await payPalProvider.initializeCheckout({
+          reference,
+          amountMinor: input.amountMinor,
+          currency: "USD",
+          email: input.email,
+          campaignId: campaign.id,
+          provider: "paypal",
+          paypalEmail: organizer?.payoutMethod?.provider === "paypal" ? organizer.payoutMethod.paypalEmail : undefined,
+          returnUrl: `${campaignUrl}?paypal_return=1`,
+          cancelUrl: `${campaignUrl}?paypal_cancelled=1`,
+        })
+      : await paymentProvider.initializeCheckout({
+          reference,
+          amountMinor: input.amountMinor,
+          currency: "KES",
+          email: input.email,
+          campaignId: campaign.id,
+          provider: "paystack",
+          subaccountCode: organizer?.payoutMethod?.verificationStatus === "verified" ? organizer.payoutMethod.subaccountCode : undefined,
+        });
+
+  if (result.status === "blocked") return res.status(503).json({ status: "blocked", provider: input.provider, error: result.message });
   const user = currentUser(req);
   const contribution: Contribution = {
     id: randomUUID(), campaignId: campaign.id, userId: user?.id ?? null,
     displayName: input.anonymous ? null : input.displayName || user?.name || "Guest",
-    amountMinor: input.amountMinor, currency: "KES", tribute: input.tribute, status: "pending",
-    createdAt: new Date().toISOString(), reference, anonymous: input.anonymous,
+    amountMinor: input.amountMinor, currency, provider: input.provider, providerOrderId: result.providerOrderId,
+    tribute: input.tribute, status: "pending", createdAt: new Date().toISOString(), reference, anonymous: input.anonymous,
   };
   store.contributions.set(contribution.id, contribution);
-  store.paymentAttempts.set(reference, { reference, contributionId: contribution.id, amountMinor: contribution.amountMinor, currency: "KES" });
-  res.status(201).json({ status: "pending", authorizationUrl: result.authorizationUrl, reference });
+  store.paymentAttempts.set(reference, {
+    reference, contributionId: contribution.id, amountMinor: contribution.amountMinor,
+    currency, provider: input.provider, providerOrderId: result.providerOrderId,
+  });
+  res.status(201).json({
+    status: "pending", provider: input.provider, currency,
+    authorizationUrl: result.authorizationUrl, providerOrderId: result.providerOrderId, reference,
+  });
+});
+
+app.post("/api/payments/paypal/capture", async (req, res) => {
+  const input = z.object({ orderId: z.string().trim().min(4).max(120) }).parse(req.body);
+  const capture = await payPalProvider.captureOrder(input.orderId);
+  if (!capture.ok) return res.status(400).json({ error: capture.message });
+  const eventId = `paypal_capture:${capture.captureId || input.orderId}`;
+  const attemptByOrder = [...store.paymentAttempts.values()].find((item) => item.providerOrderId === input.orderId);
+  const reference = capture.reference || attemptByOrder?.reference;
+  const outcome = processVerifiedWebhook({
+    eventId,
+    eventType: "charge.success",
+    reference,
+    amount: capture.amountMinor,
+    currency: capture.currency,
+  }, store.paymentAttempts, store.contributions, store.processedWebhooks);
+  if (outcome === "mismatch") return res.status(409).json({ error: "Captured PayPal payment does not reconcile with the recorded attempt." });
+  if (outcome === "processed") store.recordAudit(currentUser(req)?.id ?? null, "paypal_order_captured", "webhook_event", eventId);
+  res.json({ ok: true, status: "paid", reference, duplicate: outcome === "duplicate" });
 });
 app.post("/api/campaigns/:id/reports", (req, res) => {
   const campaign = store.campaigns.get(req.params.id);

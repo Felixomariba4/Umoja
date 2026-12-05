@@ -1,7 +1,7 @@
-import { Contribution } from "../domain/types.js";
+import { Contribution, CurrencyCode } from "../domain/types.js";
 import { paymentAttemptMatches } from "../domain/campaignRules.js";
 
-type Attempt = { reference: string; contributionId: string; amountMinor: number; currency: "KES" };
+type Attempt = { reference: string; contributionId: string; amountMinor: number; currency: CurrencyCode };
 type VerifiedEvent = { eventId: string; eventType: string; reference?: string; amount?: unknown; currency?: unknown };
 
 export function processVerifiedWebhook(

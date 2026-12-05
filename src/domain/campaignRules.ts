@@ -12,10 +12,16 @@ export function canDiscoverCampaign(campaign: Campaign): boolean {
   return campaign.status === "published" && campaign.access === "public";
 }
 
-export function confirmedRaisedMinor(campaignId: string, contributions: Iterable<Contribution>): number {
+export function confirmedRaisedMinor(
+  campaignId: string,
+  contributions: Iterable<Contribution>,
+  currency: Contribution["currency"] = "KES",
+): number {
   let total = 0;
   for (const contribution of contributions) {
-    if (contribution.campaignId === campaignId && contribution.status === "paid") total += contribution.amountMinor;
+    if (contribution.campaignId === campaignId && contribution.status === "paid" && contribution.currency === currency) {
+      total += contribution.amountMinor;
+    }
   }
   return total;
 }
