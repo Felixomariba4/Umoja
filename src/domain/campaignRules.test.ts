@@ -62,7 +62,7 @@ describe("campaign categories and labels", () => {
     for (const category of CAMPAIGN_CATEGORIES) {
       expect(CATEGORY_LABELS[category].en.length).toBeGreaterThan(0);
       expect(CATEGORY_LABELS[category].sw.length).toBeGreaterThan(0);
-      expect(CATEGORY_DETAILS[category].image).toMatch(/^\/categories\/[a-z]+\.svg$/);
+      expect(CATEGORY_DETAILS[category].image).toMatch(/^\/categories\/[a-z]+\.(svg|jpg)$/);
       expect(getCategoryInfo(category, "en").description.length).toBeGreaterThan(10);
       expect(getCategoryInfo(category, "sw").description.length).toBeGreaterThan(10);
     }

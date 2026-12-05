@@ -69,35 +69,35 @@ export const CATEGORY_DETAILS: Record<CampaignCategory | "All", CategoryMeta> = 
     },
   },
   Wedding: {
-    image: "/categories/wedding.svg",
+    image: "/categories/wedding.jpg",
     description: {
       en: "Weddings, ruracio, dowry negotiations, and reception support.",
       sw: "Harusi, ruracio, mahari, na maandalizi ya sherehe.",
     },
   },
   Graduation: {
-    image: "/categories/graduation.svg",
+    image: "/categories/graduation.jpg",
     description: {
       en: "University, college, or TVET graduation celebrations and milestones.",
       sw: "Sherehe za mahafali za chuo kikuu, chuo cha ufundi, au shule.",
     },
   },
   Birthday: {
-    image: "/categories/birthday.svg",
+    image: "/categories/birthday.jpg",
     description: {
       en: "Milestone birthdays, family gatherings, and surprise celebrations.",
       sw: "Sherehe za siku ya kuzaliwa na mikusanyiko ya familia.",
     },
   },
   Anniversary: {
-    image: "/categories/anniversary.svg",
+    image: "/categories/anniversary.jpg",
     description: {
       en: "Marriage, family, or community milestone anniversaries.",
       sw: "Maadhimisho ya ndoa, familia, au hatua muhimu za jamii.",
     },
   },
   Retirement: {
-    image: "/categories/retirement.svg",
+    image: "/categories/retirement.jpg",
     description: {
       en: "Honoring years of service with a warm send-off gift or gathering.",
       sw: "Kusherehekea miaka ya utumishi kwa zawadi au hafla ya kuagana.",
@@ -111,42 +111,42 @@ export const CATEGORY_DETAILS: Record<CampaignCategory | "All", CategoryMeta> = 
     },
   },
   "Funeral & burial": {
-    image: "/categories/funeral.svg",
+    image: "/categories/funeral.jpg",
     description: {
       en: "Dignified funeral, transport, and bereavement support (requires family consent).",
       sw: "Msaada wa mazishi, usafiri, na rambirambi (kwa idhini ya familia).",
     },
   },
   "Medical & health": {
-    image: "/categories/medical.svg",
+    image: "/categories/medical.jpg",
     description: {
       en: "Hospital bills, surgery, medication, and urgent medical care.",
       sw: "Gharama za hospitali, upasuaji, dawa, na matibabu ya dharura.",
     },
   },
   "Education & school fees": {
-    image: "/categories/education.svg",
+    image: "/categories/education.jpg",
     description: {
       en: "Tuition, school fees, books, uniforms, and student scholarships.",
       sw: "Karo ya shule, ada za masomo, vitabu, sare, na ufadhili wa wanafunzi.",
     },
   },
   "Community & faith": {
-    image: "/categories/community.svg",
+    image: "/categories/community.jpg",
     description: {
       en: "Church, mosque, borehole, and neighborhood harambee projects.",
       sw: "Miradi ya kanisa, msikiti, maji, na maendeleo ya jamii.",
     },
   },
   "Business & chama": {
-    image: "/categories/business.svg",
+    image: "/categories/business.jpg",
     description: {
       en: "Lawful small business capital, tools, and chama group initiatives.",
       sw: "Mtaji halali wa biashara ndogo, vifaa, na miradi ya chama.",
     },
   },
   "Emergency & relief": {
-    image: "/categories/emergency.svg",
+    image: "/categories/emergency.jpg",
     description: {
       en: "Urgent fire, flood, housing, or sudden crisis recovery support.",
       sw: "Msaada wa dharura kwa moto, mafuriko, makazi, au majanga ya ghafla.",

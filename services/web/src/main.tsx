@@ -254,7 +254,7 @@ function App() {
 
   return <div className="app-shell">
     <header className="topbar">
-      <a className="brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }} aria-label="Umoja home"><span className="brand-mark">u</span><span>umoja</span></a>
+      <a className="brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }} aria-label="Umoja home"><span className="brand-mark">u</span><span>Umo<em>ja</em></span></a>
       <div className="top-actions">
         {user ? <button className="avatar-button" onClick={() => navigate("/account")} aria-label={t.myAccount}>{user.name.slice(0, 1).toUpperCase()}</button> : <button className="signin-link" onClick={() => navigate("/login")}>{t.signIn}</button>}
         <button className="button button-dark header-cta" onClick={() => navigate(user ? "/create" : "/signup")}>{t.start}<span aria-hidden="true">↗</span></button>
@@ -287,11 +287,11 @@ function App() {
     {(notice || error) && <div className={`flash ${error ? "flash-error" : ""}`} role="status">{error || notice}<button onClick={() => { setError(""); setNotice(""); }} aria-label="Dismiss">×</button></div>}
 
     {screen === "dashboard" && <main className="content-page">
-      <div className="page-heading">
+      <div className="page-heading vow-hero-band">
         <div>
-          <div className="eyebrow">UMOJA · HOME &amp; EXPLORE</div>
-          <h1>{t.dashboard}<span className="heading-period">.</span></h1>
-          <p className="muted">{user ? `Karibu, ${user.name}. Manage your fundraisers and explore community stories.` : "Explore community fundraisers or sign in to start yours."}</p>
+          <div className="eyebrow"><span className="eyebrow-dot"></span>UMOJA · WHERE CELEBRATIONS CONNECT</div>
+          <h1>{t.dashboard} <em>&amp; Celebrations.</em></h1>
+          <p className="muted">{user ? `Karibu, ${user.name}. Manage your fundraisers and explore community stories across Kenya.` : "Receive love and support from family, friends and community across Kenya — every celebration in one dignified space."}</p>
         </div>
         <div className="heading-actions">
           <button className="button button-green" onClick={() => navigate(user ? "/create" : "/signup")}>{t.start}<span>↗</span></button>
@@ -309,9 +309,41 @@ function App() {
           </div>
         </div>
       )}
+      <section className="celebration-showcase" aria-labelledby="celebrations-heading">
+        <div className="section-top">
+          <div>
+            <div className="eyebrow">ALL CELEBRATIONS WELCOME</div>
+            <h2 id="celebrations-heading">Every moment <em>that matters.</em></h2>
+          </div>
+        </div>
+        <div className="celebration-gallery">
+          {CAMPAIGN_CATEGORIES.map((category) => {
+            const info = getCategoryInfo(category, locale);
+            const label = getCategoryLabel(category, locale);
+            return (
+              <button
+                type="button"
+                key={category}
+                className={`celebration-photo-card ${filter === category ? "selected" : ""}`}
+                onClick={() => {
+                  setFilter(category);
+                  document.getElementById("discover")?.scrollIntoView({ behavior: "smooth" });
+                }}
+              >
+                <img src={info.image} alt={label} loading="lazy" />
+                <span className="celebration-photo-scrim" aria-hidden="true" />
+                <span className="celebration-photo-meta">
+                  <b>{label}</b>
+                  <small>{info.description}</small>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
       <section className="discover-section unified-discover" id="discover">
         <div className="section-top">
-          <div><div className="eyebrow">A REASON TO COME TOGETHER</div><h2>{t.active}<span className="heading-period">.</span></h2></div>
+          <div><div className="eyebrow"><span className="eyebrow-dot"></span>LIVE &amp; UPCOMING</div><h2>Celebrations Unfolding <em>Now.</em></h2></div>
         </div>
         <div className="filter-row" role="group" aria-label="Filter by cause or celebration">{filterCategories.map((category) => {
           const info = getCategoryInfo(category, locale);
@@ -324,7 +356,20 @@ function App() {
         })}</div>
         <div className="filter-info-strip">
           <img className="category-thumb" src={getCategoryInfo(filter, locale).image} alt="" />
-          <div><b>{getCategoryLabel(filter, locale)}</b><small>{getCategoryInfo(filter, locale).description}</small></div>
+          <div style={{ flex: 1 }}><b>{getCategoryLabel(filter, locale)}</b><small>{getCategoryInfo(filter, locale).description}</small></div>
+          {filter !== "All" && (
+            <button
+              type="button"
+              className="button button-outline"
+              onClick={() => {
+                setCreateCategory(filter);
+                if (filter !== "Other") setCreateCustomCategory("");
+                navigate(user ? "/create" : "/signup");
+              }}
+            >
+              Start {getCategoryLabel(filter, locale)} ↗
+            </button>
+          )}
         </div>
         {campaigns.length === 0 ? <div className="empty-community"><div className="empty-symbol">✳</div><div><h3>{t.noCampaigns}</h3><p>{t.noCampaignsSub}</p><button className="button button-green" onClick={() => navigate(user ? "/create" : "/signup")}>{t.start}<span>↗</span></button></div><div className="empty-side">YOUR<br />COMMUNITY<br />STARTS HERE</div></div> :
           <div className="campaign-grid">{visibleCampaigns.map((campaign, index) => <CampaignCard key={campaign.id} campaign={campaign} index={index} locale={locale} t={t} onOpen={() => void openCampaign(campaign.id)} />)}
@@ -555,7 +600,7 @@ function CampaignCard({ campaign, index, locale, t, onOpen }: { campaign: Campai
   const categoryInfo = getCategoryInfo(campaign.category, locale);
   return <article className={`campaign-card card-${index % 3}`} onClick={onOpen} tabIndex={0} onKeyDown={(e) => e.key === "Enter" && onOpen()}>
     <div className="card-image" style={campaign.coverImage ? { backgroundImage: `url("${campaign.coverImage}")` } : undefined}>
-      {!campaign.coverImage && <div className={`card-art card-art-${index % 3}`}><img className="card-art-img" src={categoryInfo.image} alt={categoryLabel} /><span className="card-art-type">{categoryLabel.toUpperCase()}</span></div>}
+      {!campaign.coverImage && <img className="card-cover-photo" src={categoryInfo.image} alt={categoryLabel} />}
       <span className="category-tag">{categoryLabel}</span><button className="card-arrow" aria-label={`Open ${campaign.title}`}>↗</button>
     </div>
     <div className="card-body"><div className="organizer-line"><span className="organizer-dot" aria-hidden="true">✳</span><span>{t.privateBeneficiary}</span><span className="verified-mini">✦</span></div><h3>{campaign.title}</h3><p className="card-description">{campaign.description}</p>
@@ -1065,7 +1110,7 @@ function CampaignDetail({ campaign, viewer, defaultAnonymous, locale, t, onBack,
     {campaign.status !== "published" && <div className="verification-callout"><span className="callout-symbol">i</span><p>This fundraiser is <b>{campaign.status}</b> and is not visible to contributors. Verify organizer email and phone before publishing.</p></div>}
     <div className="detail-layout">
       <div className="detail-main">
-        <div className="detail-cover" style={campaign.coverImage ? { backgroundImage: `url("${campaign.coverImage}")` } : undefined}><span className="category-tag">{categoryLabel}</span>{!campaign.coverImage && <img className="detail-art-img" src={getCategoryInfo(campaign.category, locale).image} alt={categoryLabel} />}<span className="detail-cover-caption">TOGETHER, WE CAN</span></div>
+        <div className="detail-cover" style={campaign.coverImage ? { backgroundImage: `url("${campaign.coverImage}")` } : undefined}>{!campaign.coverImage && <img className="card-cover-photo" src={getCategoryInfo(campaign.category, locale).image} alt={categoryLabel} />}<span className="detail-cover-scrim" aria-hidden="true" /><span className="category-tag">{categoryLabel}</span><span className="detail-cover-caption">WHERE CELEBRATIONS CONNECT</span></div>
         <div className="organizer-line detail-organizer"><span className="organizer-dot" aria-hidden="true">✳</span><span>{isOrganizer ? <>Private beneficiary: <b>{campaign.recipientName}</b></> : t.privateBeneficiary}</span></div>
         <h1>{campaign.title}</h1><p className="detail-subtitle">{categoryLabel}{campaign.eventDate ? ` · ${dateLabel(campaign.eventDate)}` : ""}{campaign.eventLocation ? ` · ${campaign.eventLocation}` : ""}</p>
         {isOrganizer && <div className="campaign-manage-actions"><button className="button button-outline" onClick={() => setEditMode(!editMode)}>{editMode ? "Cancel editing" : "Edit fundraiser"}</button>{campaign.status === "draft" && <button className="button button-green" onClick={() => void publishCampaign()}>Publish fundraiser ↗</button>}</div>}
