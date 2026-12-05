@@ -152,6 +152,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [authError, setAuthError] = useState("");
   const [acceptedRules, setAcceptedRules] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [devOtpPreview, setDevOtpPreview] = useState("");
@@ -211,7 +212,7 @@ function App() {
     const path = new URL(to, window.location.origin).pathname;
     setScreen(screenFromPath(path));
     setMenuOpen(false);
-    setSelected(null); setNotice(""); setError("");
+    setSelected(null); setNotice(""); setError(""); setAuthError("");
     if (path === "/" || path === "/dashboard") void refresh();
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -244,16 +245,34 @@ function App() {
   const alertMessage = (message: string, isError = false) => { setNotice(isError ? "" : message); setError(isError ? message : ""); };
 
   const submitAuth = async (event: FormEvent<HTMLFormElement>, mode: "login" | "signup") => {
-    event.preventDefault(); setError(""); setNotice("");
-    if (mode === "signup" && !acceptedRules) {
-      setError(t.agreeRulesError);
-      return;
-    }
-    setBusy(true);
+    event.preventDefault(); setError(""); setNotice(""); setAuthError("");
     const fd = new FormData(event.currentTarget);
     const payload: Record<string, unknown> = Object.fromEntries(fd.entries());
+    if (mode === "signup") {
+      const nameVal = String(payload.name ?? "").trim();
+      const emailVal = String(payload.email ?? "").trim();
+      const passVal = String(payload.password ?? "");
+      if (nameVal.length < 2) {
+        setAuthError("Please enter your full name (at least 2 characters).");
+        return;
+      }
+      if (!emailVal || !emailVal.includes("@")) {
+        setAuthError("Please enter a valid email address.");
+        return;
+      }
+      if (passVal.length < 12) {
+        setAuthError("Password must be at least 12 characters long.");
+        return;
+      }
+      if (!acceptedRules) {
+        setAuthError(t.agreeRulesError);
+        setError(t.agreeRulesError);
+        return;
+      }
+      payload.acceptRules = acceptedRules;
+    }
+    setBusy(true);
     for (const key of ["phone", "gender"]) if (!payload[key]) delete payload[key];
-    if (mode === "signup") payload.acceptRules = acceptedRules;
     try {
       const path = mode === "signup" ? "/api/auth/register" : "/api/auth/login";
       const response = await api<{
@@ -269,8 +288,13 @@ function App() {
       setDevPhoneOtpPreview(response.phoneOtp?.devCode ?? "");
       navigate(mode === "signup" && (!response.user.emailVerified || !response.user.phoneVerified) ? "/account" : "/");
       alertMessage(response.verification || "You are signed in.");
-    } catch (e) { setError(e instanceof Error ? e.message : "Sign-in failed."); }
-    finally { setBusy(false); }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Sign-in failed.";
+      setAuthError(msg);
+      setError(msg);
+    } finally {
+      setBusy(false);
+    }
   };
   const submitCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); setError(""); setNotice("");
@@ -433,7 +457,8 @@ function App() {
         <p className="muted">Your account stays private. Personal details are never visible publicly.</p>
         <label>{t.email}<input name="email" type="email" placeholder={t.emailPlaceholder} required autoComplete="email" /></label>
         <label>{t.password}<input name="password" type="password" required minLength={1} autoComplete="current-password" /></label>
-        <button className="button button-green full-width" disabled={busy}>{busy ? "…" : t.login}<span>↗</span></button>
+        {authError && <div className="form-inline-error" role="alert">{authError}</div>}
+        <button className="button button-green full-width" disabled={busy}>{busy ? "Signing in…" : t.login}<span>↗</span></button>
         <p className="form-switch">New to Umoja? <button type="button" onClick={() => navigate("/signup")}>{t.register}</button></p>
         <p className="privacy-note">Personal emails, phone numbers, and identities are never exposed on public Umoja pages.</p>
       </form>
@@ -446,7 +471,7 @@ function App() {
         <p>Join Umoja under clear Kenyan celebration, Paystack compliance, and personal privacy rules.</p>
         <div className="aside-scribble">pamoja<br /><span>together</span></div>
       </div>
-      <form className="panel-form signup-form" onSubmit={(e) => void submitAuth(e, "signup")}>
+      <form className="panel-form signup-form" noValidate onSubmit={(e) => void submitAuth(e, "signup")}>
         <h2>{t.registerTitle}</h2>
         <p className="muted">Your account is private. Your personal data stays hidden from public views.</p>
         <label>{t.name}<input name="name" required minLength={2} maxLength={100} autoComplete="name" /></label>
@@ -459,10 +484,11 @@ function App() {
           <RulesAgreementList locale={locale} />
         </div>
         <label className="checkbox-line rules-accept-line">
-          <input type="checkbox" checked={acceptedRules} onChange={(e) => setAcceptedRules(e.target.checked)} required />
+          <input type="checkbox" checked={acceptedRules} onChange={(e) => { setAcceptedRules(e.target.checked); if (e.target.checked) setAuthError(""); }} />
           <span>{t.agreeRulesLabel}</span>
         </label>
-        <button className="button button-green full-width" disabled={busy || !acceptedRules}>{busy ? "…" : t.register}<span>↗</span></button>
+        {authError && <div className="form-inline-error" role="alert">{authError}</div>}
+        <button type="submit" className="button button-green full-width" disabled={busy}>{busy ? "Creating account…" : t.register}<span>↗</span></button>
         <p className="form-switch">Already have an account? <button type="button" onClick={() => navigate("/login")}>{t.login}</button></p>
         <p className="privacy-note">We never ask for identity document images on Umoja, and no personal data is visible publicly.</p>
       </form>

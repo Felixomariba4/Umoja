@@ -543,3 +543,4 @@ input:focus, textarea:focus, select:focus { border-color: var(--gold); box-shado
 .gateway-pill { padding: 8px 6px; border-radius: 999px; border: 1px solid var(--border); background: var(--cr); color: var(--dk); font-size: 12px; font-weight: 600; cursor: pointer; }
 .gateway-pill.picked { background: var(--dk); color: var(--g2); border-color: var(--dk); }
 @media (max-width: 720px) { .gateway-tabs { grid-template-columns: 1fr; } .gateway-choice-row { grid-template-columns: 1fr; } }
+.form-inline-error { padding: 12px 14px; margin: 10px 0 12px; border-radius: 10px; background: #fff0e9; border: 1px solid #e7b5a4; color: #9b442f; font-size: 13px; font-weight: 500; }

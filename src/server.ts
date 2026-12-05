@@ -17,7 +17,7 @@ import {
 } from "./domain/campaignRules.js";
 import { CAMPAIGN_CATEGORIES, isValidCategorySelection, resolveCategoryFields } from "./domain/categories.js";
 import { UMOJA_RULES_VERSION, UMOJA_RULE_SECTIONS } from "./domain/rules.js";
-import { generateOtpCode, hashOtpCode, normalizePhoneNumber, otpDeliveryStatus, sendOtpEmail, sendPhoneOtp, verifyOtpHash } from "./notifications/otpService.js";
+import { generateOtpCode, hashOtpCode, normalizePhoneNumber, otpDeliveryStatus, sendOtpEmail, sendPhoneOtp, verifyOtpHash, verifyTwilioVerifyCode } from "./notifications/otpService.js";
 import { PaystackProvider } from "./payments/paystackProvider.js";
 import { IntaSendProvider } from "./payments/intasendProvider.js";
 import { PayPalProvider } from "./payments/paypalProvider.js";
@@ -272,25 +272,26 @@ async function issueEmailOtpForUser(user: NonNullable<ReturnType<typeof currentU
 async function issuePhoneOtpForUser(user: NonNullable<ReturnType<typeof currentUser>>, phoneE164: string) {
   const code = generateOtpCode();
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const result = await sendPhoneOtp(phoneE164, code);
   store.phoneOtps.set(user.id, {
     phone: phoneE164,
     codeHash: hashOtpCode(phoneE164, code),
     expiresAt,
     attempts: 0,
+    provider: result.mode === "twilio-verify" ? "twilio-verify" : "local",
   });
-  const result = await sendPhoneOtp(phoneE164, code);
   store.recordAudit(user.id, "auth_phone_otp_sent", "user", user.id);
   return result;
 }
 
-function verifyOtpChallenge<T extends { codeHash: string; expiresAt: string; attempts: number }>(
+async function verifyOtpChallenge<T extends { codeHash: string; expiresAt: string; attempts: number; provider?: "twilio-verify" | "local" }>(
   challenges: Map<string, T>,
   userId: string,
   subjectMatches: (challenge: T) => boolean,
   subjectValue: string,
   submittedCode: string,
   res: Response,
-): boolean {
+): Promise<boolean> {
   const challenge = challenges.get(userId);
   if (!challenge || !subjectMatches(challenge)) {
     res.status(400).json({ error: "No active OTP request found. Request a new code first." });
@@ -306,7 +307,10 @@ function verifyOtpChallenge<T extends { codeHash: string; expiresAt: string; att
     res.status(429).json({ error: "Too many incorrect attempts. Request a new OTP code." });
     return false;
   }
-  if (!verifyOtpHash(subjectValue, submittedCode, challenge.codeHash)) {
+  const matched = challenge.provider === "twilio-verify"
+    ? await verifyTwilioVerifyCode(subjectValue, submittedCode)
+    : verifyOtpHash(subjectValue, submittedCode, challenge.codeHash);
+  if (!matched) {
     challenge.attempts += 1;
     res.status(400).json({ error: `Incorrect OTP code. ${5 - challenge.attempts} attempts remaining.` });
     return false;
@@ -361,17 +365,18 @@ app.post("/api/auth/register", async (req, res) => {
     : undefined;
   const token = store.createSession(user.id);
   res.setHeader("Set-Cookie", sessionCookie(token));
+  const emailDeliveredLive = otpResult.mode === "smtp" || otpResult.mode === "brevo";
   res.status(201).json({
     user: publicUser(user),
     otp: { sent: otpResult.delivered, mode: otpResult.mode, devCode: otpResult.devCode },
     phoneOtp: phoneOtpResult
       ? { sent: phoneOtpResult.delivered, mode: phoneOtpResult.mode, devCode: phoneOtpResult.devCode }
       : undefined,
-    verification: otpResult.mode === "smtp"
-      ? `A 6-digit verification code was sent to ${user.email}.${phoneOtpResult?.delivered ? ` Phone verification code also issued for ${normalizedPhone}.` : ""}`
+    verification: emailDeliveredLive
+      ? `A 6-digit verification code was sent to ${user.email}.${phoneOtpResult?.delivered ? ` Phone verification code also sent to ${normalizedPhone}.` : ""}`
       : otpResult.delivered
-        ? "Dev OTP preview generated on My account (configure SMTP_PASS / SMS keys for live inbox/SMS delivery)."
-        : "Email verification delivery failed or is not configured yet.",
+        ? "Dev OTP preview generated on My account (configure BREVO_API_KEY / SMS keys for live inbox/SMS delivery)."
+        : "Account created! Complete Email & Phone verification below on My account.",
   });
 });
 
@@ -383,25 +388,26 @@ app.post("/api/auth/otp/send", async (req, res) => {
   }
   const otpResult = await issueEmailOtpForUser(user);
   if (!otpResult.delivered) {
-    return res.status(503).json({ error: "Email OTP delivery is not configured on the server." });
+    return res.status(503).json({ error: "Email OTP delivery failed or is not configured on the server." });
   }
+  const isLive = otpResult.mode === "smtp" || otpResult.mode === "brevo";
   res.json({
     ok: true,
     mode: otpResult.mode,
     devCode: otpResult.devCode,
-    message: otpResult.mode === "smtp"
+    message: isLive
       ? `Verification OTP sent to ${user.email}.`
       : `Dev OTP generated for ${user.email} (check server log or preview).`,
   });
 });
 
-app.post("/api/auth/otp/verify", (req, res) => {
+app.post("/api/auth/otp/verify", async (req, res) => {
   if (!requireUser(req, res)) return;
   const user = currentUser(req)!;
   const input = z.object({
     code: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit OTP code."),
   }).parse(req.body);
-  if (!verifyOtpChallenge(store.emailOtps, user.id, (c) => c.email === user.email, user.email, input.code, res)) {
+  if (!(await verifyOtpChallenge(store.emailOtps, user.id, (c) => c.email === user.email, user.email, input.code, res))) {
     return;
   }
   user.emailVerified = true;
@@ -452,7 +458,7 @@ app.post("/api/auth/phone-otp/send", async (req, res) => {
   }
 });
 
-app.post("/api/auth/phone-otp/verify", (req, res) => {
+app.post("/api/auth/phone-otp/verify", async (req, res) => {
   if (!requireUser(req, res)) return;
   const user = currentUser(req)!;
   if (!user.phone) {
@@ -461,7 +467,7 @@ app.post("/api/auth/phone-otp/verify", (req, res) => {
   const input = z.object({
     code: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit phone OTP code."),
   }).parse(req.body);
-  if (!verifyOtpChallenge(store.phoneOtps, user.id, (c) => c.phone === user.phone, user.phone, input.code, res)) {
+  if (!(await verifyOtpChallenge(store.phoneOtps, user.id, (c) => c.phone === user.phone, user.phone, input.code, res))) {
     return;
   }
   user.phoneVerified = true;

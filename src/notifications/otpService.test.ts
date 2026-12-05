@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateOtpCode, hashOtpCode, normalizePhoneNumber, otpDeliveryStatus, sendPhoneOtp, verifyOtpHash } from "./otpService.js";
+import { generateOtpCode, hashOtpCode, normalizePhoneNumber, otpDeliveryStatus, sendOtpEmail, sendPhoneOtp, verifyOtpHash, verifyTwilioVerifyCode } from "./otpService.js";
 
 const originalEnv = { ...process.env };
 
@@ -65,6 +65,8 @@ describe("Kenyan phone normalization and SMS OTP delivery", () => {
   it("reports non-secret OTP readiness and clarifies Twilio trial geo/caller errors", async () => {
     delete process.env.AFRICASTALKING_API_KEY;
     delete process.env.AFRICASTALKING_USERNAME;
+    delete process.env.BREVO_API_KEY;
+    delete process.env.TWILIO_VERIFY_SERVICE_SID;
     process.env.SMTP_USER = "umoja@example.test";
     process.env.SMTP_PASS = "app-pass-16chars";
     process.env.TWILIO_ACCOUNT_SID = "AC123";
@@ -73,6 +75,7 @@ describe("Kenyan phone normalization and SMS OTP delivery", () => {
 
     expect(otpDeliveryStatus()).toEqual({
       emailSmtpConfigured: true,
+      emailProvider: "smtp",
       phoneSmsConfigured: true,
       phoneProvider: "twilio",
     });
@@ -82,5 +85,43 @@ describe("Kenyan phone normalization and SMS OTP delivery", () => {
 
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: 21608, message: "Unverified number" }), { status: 400 })));
     await expect(sendPhoneOtp("+254712345678", "654321")).rejects.toThrow(/Verified Caller IDs/i);
+  });
+
+  it("delivers email via Brevo HTTPS API and phone OTP via Twilio Verify API when configured", async () => {
+    delete process.env.AFRICASTALKING_API_KEY;
+    delete process.env.AFRICASTALKING_USERNAME;
+    process.env.BREVO_API_KEY = "xkeysib-test-123";
+    process.env.SMTP_FROM = "felix@example.test";
+    process.env.TWILIO_ACCOUNT_SID = "AC123";
+    process.env.TWILIO_AUTH_TOKEN = "tok123";
+    process.env.TWILIO_VERIFY_SERVICE_SID = "VA123456";
+
+    expect(otpDeliveryStatus()).toEqual({
+      emailSmtpConfigured: true,
+      emailProvider: "brevo",
+      phoneSmsConfigured: true,
+      phoneProvider: "twilio-verify",
+    });
+
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "https://api.brevo.com/v3/smtp/email") {
+        expect((init?.headers as Record<string, string>)["api-key"]).toBe("xkeysib-test-123");
+        return new Response(JSON.stringify({ messageId: "msg_1" }), { status: 201 });
+      }
+      if (url.endsWith("/Services/VA123456/Verifications")) {
+        expect(String(init?.body)).toContain("Channel=sms");
+        return new Response(JSON.stringify({ status: "pending" }), { status: 201 });
+      }
+      if (url.endsWith("/Services/VA123456/VerificationCheck")) {
+        const approved = String(init?.body).includes("Code=123456");
+        return new Response(JSON.stringify({ status: approved ? "approved" : "pending" }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    }));
+
+    expect(await sendOtpEmail("user@example.test", "123456")).toEqual({ delivered: true, mode: "brevo" });
+    expect(await sendPhoneOtp("+254746144228", "000000")).toEqual({ delivered: true, mode: "twilio-verify" });
+    expect(await verifyTwilioVerifyCode("+254746144228", "123456")).toBe(true);
+    expect(await verifyTwilioVerifyCode("+254746144228", "999999")).toBe(false);
   });
 });

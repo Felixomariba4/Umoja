@@ -14,6 +14,7 @@ export interface PhoneOtpChallenge {
   codeHash: string;
   expiresAt: string;
   attempts: number;
+  provider?: "twilio-verify" | "local";
 }
 
 export interface PersistedState {

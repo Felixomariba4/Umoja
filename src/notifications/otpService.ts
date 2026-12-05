@@ -3,7 +3,7 @@ import nodemailer from "nodemailer";
 
 export interface OtpSendResult {
   delivered: boolean;
-  mode: "smtp" | "africastalking" | "twilio" | "dev-preview" | "unconfigured";
+  mode: "brevo" | "smtp" | "africastalking" | "twilio-verify" | "twilio" | "dev-preview" | "unconfigured";
   devCode?: string;
 }
 
@@ -39,13 +39,38 @@ export function verifyOtpHash(email: string, code: string, expectedHash: string)
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-/** Sends a 6-digit OTP email via SMTP when configured, or falls back to local dev preview outside production. */
+/** Sends a 6-digit OTP email via Brevo HTTPS API (Render-safe) or SMTP, or dev-preview outside production. */
 export async function sendOtpEmail(toEmail: string, code: string): Promise<OtpSendResult> {
   const smtpUser = process.env.SMTP_USER?.trim();
   const smtpPass = process.env.SMTP_PASS?.trim();
   const smtpHost = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
   const smtpPort = Number(process.env.SMTP_PORT ?? 465);
   const smtpFrom = process.env.SMTP_FROM?.trim() || smtpUser || "no-reply@umoja.local";
+  const brevoKey = process.env.BREVO_API_KEY?.trim();
+
+  if (brevoKey) {
+    const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        "api-key": brevoKey,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        sender: { name: "Umoja", email: smtpFrom },
+        to: [{ email: toEmail }],
+        subject: "Your Umoja verification code",
+        textContent: `Your Umoja 6-digit verification code is: ${code}\n\nThis code expires in 10 minutes. Never share this code with anyone.`,
+        htmlContent: `<p>Your Umoja 6-digit verification code is:</p><p style="font-size:24px;font-weight:700;letter-spacing:4px;">${code}</p><p>This code expires in 10 minutes. Never share this code with anyone.</p>`,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) {
+      const errBody = (await response.json().catch(() => ({}))) as { message?: string };
+      throw new Error(errBody.message ? `Brevo email error (${response.status}): ${errBody.message}` : `Brevo email delivery failed (${response.status}).`);
+    }
+    return { delivered: true, mode: "brevo" };
+  }
 
   if (smtpUser && smtpPass) {
     const transporter = nodemailer.createTransport({
@@ -53,6 +78,9 @@ export async function sendOtpEmail(toEmail: string, code: string): Promise<OtpSe
       port: smtpPort,
       secure: smtpPort === 465,
       auth: { user: smtpUser, pass: smtpPass },
+      connectionTimeout: 6000,
+      greetingTimeout: 6000,
+      socketTimeout: 8000,
     });
     await transporter.sendMail({
       from: `"Umoja" <${smtpFrom}>`,
@@ -102,7 +130,34 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
 
   const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();
   const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+  const twilioVerifySid = process.env.TWILIO_VERIFY_SERVICE_SID?.trim();
   const twilioFrom = process.env.TWILIO_FROM_NUMBER?.trim();
+
+  if (twilioSid && twilioToken && twilioVerifySid) {
+    const basic = Buffer.from(`${twilioSid}:${twilioToken}`).toString("base64");
+    const params = new URLSearchParams({ To: toPhoneE164, Channel: "sms" });
+    const response = await fetch(`https://verify.twilio.com/v2/Services/${encodeURIComponent(twilioVerifySid)}/Verifications`, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${basic}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: params.toString(),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) {
+      const errBody = (await response.json().catch(() => ({}))) as { code?: number; message?: string };
+      if (errBody.code === 21408) {
+        throw new Error("Twilio Kenya (+254) SMS geo-permission is not enabled yet. Enable Kenya in Twilio Console -> Messaging -> Geo Permissions.");
+      }
+      if (errBody.code === 21608 || errBody.code === 60200) {
+        throw new Error(errBody.message ? `Twilio Verify error: ${errBody.message}` : "Twilio Free Trial Verify requires your phone number to be added under Verified Caller IDs.");
+      }
+      throw new Error(errBody.message ? `Twilio Verify error (${response.status}): ${errBody.message}` : `Twilio Verify failed (${response.status}).`);
+    }
+    return { delivered: true, mode: "twilio-verify" };
+  }
+
   if (twilioSid && twilioToken && twilioFrom) {
     const isWhatsApp = twilioFrom.startsWith("whatsapp:");
     const recipient = isWhatsApp ? `whatsapp:${toPhoneE164}` : toPhoneE164;
@@ -115,6 +170,7 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
         "Content-Type": "application/x-www-form-urlencoded",
       },
       body: params.toString(),
+      signal: AbortSignal.timeout(8000),
     });
     if (!response.ok) {
       const errBody = (await response.json().catch(() => ({}))) as { code?: number; message?: string };
@@ -137,17 +193,49 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
   return { delivered: true, mode: "dev-preview", devCode: code };
 }
 
+/** Checks a user-submitted SMS code against Twilio Verify when using TWILIO_VERIFY_SERVICE_SID. */
+export async function verifyTwilioVerifyCode(toPhoneE164: string, submittedCode: string): Promise<boolean> {
+  const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();
+  const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+  const twilioVerifySid = process.env.TWILIO_VERIFY_SERVICE_SID?.trim();
+  if (!twilioSid || !twilioToken || !twilioVerifySid) return false;
+  const basic = Buffer.from(`${twilioSid}:${twilioToken}`).toString("base64");
+  const params = new URLSearchParams({ To: toPhoneE164, Code: submittedCode.trim() });
+  const response = await fetch(`https://verify.twilio.com/v2/Services/${encodeURIComponent(twilioVerifySid)}/VerificationCheck`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${basic}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: params.toString(),
+    signal: AbortSignal.timeout(8000),
+  });
+  const body = (await response.json().catch(() => ({}))) as { status?: string };
+  return response.ok && body.status === "approved";
+}
+
 /** Reports non-secret OTP configuration readiness for /api/health diagnostics. */
 export function otpDeliveryStatus() {
-  const emailSmtpConfigured = Boolean(process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim());
+  const brevoReady = Boolean(process.env.BREVO_API_KEY?.trim());
+  const smtpReady = Boolean(process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim());
+  const emailProvider = brevoReady ? "brevo" : smtpReady ? "smtp" : "unconfigured";
+
   const atReady = Boolean(process.env.AFRICASTALKING_API_KEY?.trim() && process.env.AFRICASTALKING_USERNAME?.trim());
-  const twilioReady = Boolean(
-    process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim() && process.env.TWILIO_FROM_NUMBER?.trim(),
-  );
-  const phoneProvider = atReady ? "africastalking" : twilioReady ? "twilio" : "unconfigured";
+  const twilioSid = Boolean(process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim());
+  const twilioVerifyReady = Boolean(twilioSid && process.env.TWILIO_VERIFY_SERVICE_SID?.trim());
+  const twilioMsgReady = Boolean(twilioSid && process.env.TWILIO_FROM_NUMBER?.trim());
+  const phoneProvider = atReady
+    ? "africastalking"
+    : twilioVerifyReady
+      ? "twilio-verify"
+      : twilioMsgReady
+        ? "twilio"
+        : "unconfigured";
+
   return {
-    emailSmtpConfigured,
+    emailSmtpConfigured: emailProvider !== "unconfigured",
+    emailProvider: emailProvider as "brevo" | "smtp" | "unconfigured",
     phoneSmsConfigured: phoneProvider !== "unconfigured",
-    phoneProvider: phoneProvider as "africastalking" | "twilio" | "unconfigured",
+    phoneProvider: phoneProvider as "africastalking" | "twilio-verify" | "twilio" | "unconfigured",
   };
 }
