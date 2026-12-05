@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateOtpCode, hashOtpCode, normalizePhoneNumber, sendPhoneOtp, verifyOtpHash } from "./otpService.js";
+import { generateOtpCode, hashOtpCode, normalizePhoneNumber, otpDeliveryStatus, sendPhoneOtp, verifyOtpHash } from "./otpService.js";
 
 const originalEnv = { ...process.env };
 
@@ -60,5 +60,27 @@ describe("Kenyan phone normalization and SMS OTP delivery", () => {
 
     const atResult = await sendPhoneOtp("+254712345678", "654321");
     expect(atResult).toEqual({ delivered: true, mode: "africastalking" });
+  });
+
+  it("reports non-secret OTP readiness and clarifies Twilio trial geo/caller errors", async () => {
+    delete process.env.AFRICASTALKING_API_KEY;
+    delete process.env.AFRICASTALKING_USERNAME;
+    process.env.SMTP_USER = "umoja@example.test";
+    process.env.SMTP_PASS = "app-pass-16chars";
+    process.env.TWILIO_ACCOUNT_SID = "AC123";
+    process.env.TWILIO_AUTH_TOKEN = "tok123";
+    process.env.TWILIO_FROM_NUMBER = "+15005550006";
+
+    expect(otpDeliveryStatus()).toEqual({
+      emailSmtpConfigured: true,
+      phoneSmsConfigured: true,
+      phoneProvider: "twilio",
+    });
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: 21408, message: "Geo permission" }), { status: 400 })));
+    await expect(sendPhoneOtp("+254712345678", "654321")).rejects.toThrow(/geo-permission/i);
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: 21608, message: "Unverified number" }), { status: 400 })));
+    await expect(sendPhoneOtp("+254712345678", "654321")).rejects.toThrow(/Verified Caller IDs/i);
   });
 });

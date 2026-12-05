@@ -2,6 +2,7 @@ import "dotenv/config";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Client } from "pg";
+import { buildPgConfig } from "../src/data/pgConfig.js";
 
 async function migrate() {
   const connectionString = process.env.DATABASE_URL;
@@ -13,7 +14,7 @@ async function migrate() {
     throw new Error("Set DATABASE_URL to a PostgreSQL connection string before migrating.");
   }
 
-  const client = new Client({ connectionString });
+  const client = new Client(buildPgConfig(connectionString));
   await client.connect();
   try {
     await client.query(

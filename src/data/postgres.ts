@@ -1,5 +1,6 @@
 import { Pool } from "pg";
 import { Campaign, Contribution, CurrencyCode, PaymentGateway, Pledge, Report, User } from "../domain/types.js";
+import { buildPgConfig } from "./pgConfig.js";
 
 export interface EmailOtpChallenge {
   email: string;
@@ -33,7 +34,7 @@ export class PostgresPersistence {
   private readonly pool: Pool;
 
   constructor(connectionString: string) {
-    this.pool = new Pool({ connectionString, max: 5, connectionTimeoutMillis: 5000 });
+    this.pool = new Pool({ ...buildPgConfig(connectionString), max: 5, connectionTimeoutMillis: 5000 });
   }
 
   async load(): Promise<PersistedState | null> {

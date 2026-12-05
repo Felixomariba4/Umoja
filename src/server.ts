@@ -17,7 +17,7 @@ import {
 } from "./domain/campaignRules.js";
 import { CAMPAIGN_CATEGORIES, isValidCategorySelection, resolveCategoryFields } from "./domain/categories.js";
 import { UMOJA_RULES_VERSION, UMOJA_RULE_SECTIONS } from "./domain/rules.js";
-import { generateOtpCode, hashOtpCode, normalizePhoneNumber, sendOtpEmail, sendPhoneOtp, verifyOtpHash } from "./notifications/otpService.js";
+import { generateOtpCode, hashOtpCode, normalizePhoneNumber, otpDeliveryStatus, sendOtpEmail, sendPhoneOtp, verifyOtpHash } from "./notifications/otpService.js";
 import { PaystackProvider } from "./payments/paystackProvider.js";
 import { IntaSendProvider } from "./payments/intasendProvider.js";
 import { PayPalProvider } from "./payments/paypalProvider.js";
@@ -192,6 +192,7 @@ app.get("/api/health", (_req, res) => {
     persistence: store.persistenceMode,
     payments: anyLiveOrSandbox ? "configured" : "disabled-pending-launch-approval",
     providers,
+    otp: otpDeliveryStatus(),
   });
 });
 
@@ -443,8 +444,11 @@ app.post("/api/auth/phone-otp/send", async (req, res) => {
         : `6-digit verification SMS sent to ${normalizedPhone}.`,
     });
   } catch (error) {
-    console.error("Failed to send phone OTP:", error instanceof Error ? error.message : error);
-    return res.status(502).json({ error: "Could not send verification SMS right now. Please try again." });
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error("Failed to send phone OTP:", detail);
+    return res.status(502).json({
+      error: detail.startsWith("Twilio ") ? detail : "Could not send verification SMS right now. Please try again.",
+    });
   }
 });
 

@@ -117,7 +117,14 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
       body: params.toString(),
     });
     if (!response.ok) {
-      throw new Error(`Twilio verification delivery failed (${response.status}).`);
+      const errBody = (await response.json().catch(() => ({}))) as { code?: number; message?: string };
+      if (errBody.code === 21408) {
+        throw new Error("Twilio Kenya (+254) SMS geo-permission is not enabled yet. Enable Kenya in Twilio Console -> Messaging -> Geo Permissions.");
+      }
+      if (errBody.code === 21608) {
+        throw new Error("Twilio Free Trial can only SMS verified numbers. Verify your phone number under Twilio Console -> Verified Caller IDs.");
+      }
+      throw new Error(errBody.message ? `Twilio error (${response.status}): ${errBody.message}` : `Twilio verification delivery failed (${response.status}).`);
     }
     return { delivered: true, mode: "twilio" };
   }
@@ -128,4 +135,19 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
 
   console.log(`[Umoja DEV PHONE OTP] To: ${toPhoneE164} | Code: ${code} (expires in 10 minutes)`);
   return { delivered: true, mode: "dev-preview", devCode: code };
+}
+
+/** Reports non-secret OTP configuration readiness for /api/health diagnostics. */
+export function otpDeliveryStatus() {
+  const emailSmtpConfigured = Boolean(process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim());
+  const atReady = Boolean(process.env.AFRICASTALKING_API_KEY?.trim() && process.env.AFRICASTALKING_USERNAME?.trim());
+  const twilioReady = Boolean(
+    process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim() && process.env.TWILIO_FROM_NUMBER?.trim(),
+  );
+  const phoneProvider = atReady ? "africastalking" : twilioReady ? "twilio" : "unconfigured";
+  return {
+    emailSmtpConfigured,
+    phoneSmsConfigured: phoneProvider !== "unconfigured",
+    phoneProvider: phoneProvider as "africastalking" | "twilio" | "unconfigured",
+  };
 }
