@@ -17,7 +17,7 @@ import {
 } from "./domain/campaignRules.js";
 import { CAMPAIGN_CATEGORIES, isValidCategorySelection, resolveCategoryFields } from "./domain/categories.js";
 import { UMOJA_RULES_VERSION, UMOJA_RULE_SECTIONS } from "./domain/rules.js";
-import { generateOtpCode, hashOtpCode, sendOtpEmail, verifyOtpHash } from "./notifications/otpService.js";
+import { generateOtpCode, hashOtpCode, normalizePhoneNumber, sendOtpEmail, sendPhoneOtp, verifyOtpHash } from "./notifications/otpService.js";
 import { PaystackProvider } from "./payments/paystackProvider.js";
 import { IntaSendProvider } from "./payments/intasendProvider.js";
 import { PayPalProvider } from "./payments/paypalProvider.js";
@@ -25,6 +25,7 @@ import { processVerifiedWebhook } from "./payments/webhookProcessor.js";
 import { detectImageFormat } from "./storage/imageFormat.js";
 
 const app = express();
+app.set("trust proxy", 1);
 const port = Number(process.env.PORT ?? 8787);
 const photoUploadDir = resolve(process.env.UPLOADS_DIR ?? "uploads");
 const webDistDir = resolve(process.cwd(), "services/web/dist");
@@ -267,6 +268,52 @@ async function issueEmailOtpForUser(user: NonNullable<ReturnType<typeof currentU
   return result;
 }
 
+async function issuePhoneOtpForUser(user: NonNullable<ReturnType<typeof currentUser>>, phoneE164: string) {
+  const code = generateOtpCode();
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  store.phoneOtps.set(user.id, {
+    phone: phoneE164,
+    codeHash: hashOtpCode(phoneE164, code),
+    expiresAt,
+    attempts: 0,
+  });
+  const result = await sendPhoneOtp(phoneE164, code);
+  store.recordAudit(user.id, "auth_phone_otp_sent", "user", user.id);
+  return result;
+}
+
+function verifyOtpChallenge<T extends { codeHash: string; expiresAt: string; attempts: number }>(
+  challenges: Map<string, T>,
+  userId: string,
+  subjectMatches: (challenge: T) => boolean,
+  subjectValue: string,
+  submittedCode: string,
+  res: Response,
+): boolean {
+  const challenge = challenges.get(userId);
+  if (!challenge || !subjectMatches(challenge)) {
+    res.status(400).json({ error: "No active OTP request found. Request a new code first." });
+    return false;
+  }
+  if (Date.now() > Date.parse(challenge.expiresAt)) {
+    challenges.delete(userId);
+    res.status(400).json({ error: "That OTP code has expired. Request a new code." });
+    return false;
+  }
+  if (challenge.attempts >= 5) {
+    challenges.delete(userId);
+    res.status(429).json({ error: "Too many incorrect attempts. Request a new OTP code." });
+    return false;
+  }
+  if (!verifyOtpHash(subjectValue, submittedCode, challenge.codeHash)) {
+    challenge.attempts += 1;
+    res.status(400).json({ error: `Incorrect OTP code. ${5 - challenge.attempts} attempts remaining.` });
+    return false;
+  }
+  challenges.delete(userId);
+  return true;
+}
+
 app.post("/api/auth/register", async (req, res) => {
   const input = z.object({
     name: z.string().trim().min(2).max(100),
@@ -276,6 +323,14 @@ app.post("/api/auth/register", async (req, res) => {
     gender: z.enum(["woman", "man", "non_binary", "self_described", "prefer_not_to_say"]).optional(),
     acceptRules: z.boolean().refine((value) => value === true, "You must agree to the Umoja Rules before creating an account."),
   }).parse(req.body);
+  let normalizedPhone: string | undefined;
+  if (input.phone) {
+    const parsed = normalizePhoneNumber(input.phone);
+    if (!parsed) {
+      return res.status(400).json({ error: "Enter a valid Kenyan mobile number (e.g. 0712345678 or +254712345678)." });
+    }
+    normalizedPhone = parsed;
+  }
   if (store.userByEmail(input.email)) return res.status(409).json({ error: "An account with that email already exists." });
   const admins = (process.env.ADMIN_EMAILS ?? "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
   const roles: ("organizer" | "contributor" | "admin")[] = admins.includes(input.email.toLowerCase())
@@ -287,7 +342,7 @@ app.post("/api/auth/register", async (req, res) => {
     input.email,
     roles,
     passwordDigest(input.password),
-    input.phone,
+    normalizedPhone,
     input.gender,
     UMOJA_RULES_VERSION,
     acceptedAt,
@@ -297,14 +352,25 @@ app.post("/api/auth/register", async (req, res) => {
     console.error("Failed to send registration OTP email:", error instanceof Error ? error.message : error);
     return { delivered: false, mode: "unconfigured" as const, devCode: undefined };
   });
+  const phoneOtpResult = normalizedPhone
+    ? await issuePhoneOtpForUser(user, normalizedPhone).catch((error) => {
+        console.error("Failed to send registration phone OTP:", error instanceof Error ? error.message : error);
+        return { delivered: false, mode: "unconfigured" as const, devCode: undefined };
+      })
+    : undefined;
   const token = store.createSession(user.id);
   res.setHeader("Set-Cookie", sessionCookie(token));
   res.status(201).json({
     user: publicUser(user),
     otp: { sent: otpResult.delivered, mode: otpResult.mode, devCode: otpResult.devCode },
-    verification: otpResult.delivered
-      ? `A 6-digit verification code was sent to ${user.email}.`
-      : "Email verification delivery failed or is not configured yet.",
+    phoneOtp: phoneOtpResult
+      ? { sent: phoneOtpResult.delivered, mode: phoneOtpResult.mode, devCode: phoneOtpResult.devCode }
+      : undefined,
+    verification: otpResult.mode === "smtp"
+      ? `A 6-digit verification code was sent to ${user.email}.${phoneOtpResult?.delivered ? ` Phone verification code also issued for ${normalizedPhone}.` : ""}`
+      : otpResult.delivered
+        ? "Dev OTP preview generated on My account (configure SMTP_PASS / SMS keys for live inbox/SMS delivery)."
+        : "Email verification delivery failed or is not configured yet.",
   });
 });
 
@@ -334,26 +400,69 @@ app.post("/api/auth/otp/verify", (req, res) => {
   const input = z.object({
     code: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit OTP code."),
   }).parse(req.body);
-  const challenge = store.emailOtps.get(user.id);
-  if (!challenge || challenge.email !== user.email) {
-    return res.status(400).json({ error: "No active OTP request found. Request a new code first." });
+  if (!verifyOtpChallenge(store.emailOtps, user.id, (c) => c.email === user.email, user.email, input.code, res)) {
+    return;
   }
-  if (Date.now() > Date.parse(challenge.expiresAt)) {
-    store.emailOtps.delete(user.id);
-    return res.status(400).json({ error: "That OTP code has expired. Request a new code." });
-  }
-  if (challenge.attempts >= 5) {
-    store.emailOtps.delete(user.id);
-    return res.status(429).json({ error: "Too many incorrect attempts. Request a new OTP code." });
-  }
-  if (!verifyOtpHash(user.email, input.code, challenge.codeHash)) {
-    challenge.attempts += 1;
-    return res.status(400).json({ error: `Incorrect OTP code. ${5 - challenge.attempts} attempts remaining.` });
-  }
-  store.emailOtps.delete(user.id);
   user.emailVerified = true;
   store.recordAudit(user.id, "auth_email_verified", "user", user.id);
   res.json({ ok: true, user: publicUser(user), message: "Email verified successfully." });
+});
+
+app.post("/api/auth/phone-otp/send", async (req, res) => {
+  if (!requireUser(req, res)) return;
+  const user = currentUser(req)!;
+  const input = z.object({ phone: z.string().trim().min(7).max(24).optional() }).parse(req.body ?? {});
+  const rawPhone = input.phone ?? user.phone ?? "";
+  const normalizedPhone = normalizePhoneNumber(rawPhone);
+  if (!normalizedPhone) {
+    return res.status(400).json({ error: "Enter a valid Kenyan mobile number first (e.g. 0712345678 or +254712345678)." });
+  }
+  if (user.phone !== normalizedPhone) {
+    user.phone = normalizedPhone;
+    user.phoneVerified = false;
+    store.phoneOtps.delete(user.id);
+  }
+  if (user.phoneVerified) {
+    return res.json({ ok: true, alreadyVerified: true, user: publicUser(user), message: "Your phone number is already verified." });
+  }
+  try {
+    const phoneOtp = await issuePhoneOtpForUser(user, normalizedPhone);
+    if (!phoneOtp.delivered) {
+      return res.status(503).json({
+        error: "Phone SMS verification is not configured on this server yet (add Africa's Talking or Twilio credentials in environment variables).",
+        user: publicUser(user),
+      });
+    }
+    res.json({
+      ok: true,
+      mode: phoneOtp.mode,
+      devCode: phoneOtp.devCode,
+      user: publicUser(user),
+      message: phoneOtp.mode === "dev-preview"
+        ? `Dev phone OTP generated for ${normalizedPhone}.`
+        : `6-digit verification SMS sent to ${normalizedPhone}.`,
+    });
+  } catch (error) {
+    console.error("Failed to send phone OTP:", error instanceof Error ? error.message : error);
+    return res.status(502).json({ error: "Could not send verification SMS right now. Please try again." });
+  }
+});
+
+app.post("/api/auth/phone-otp/verify", (req, res) => {
+  if (!requireUser(req, res)) return;
+  const user = currentUser(req)!;
+  if (!user.phone) {
+    return res.status(400).json({ error: "Add a phone number first before verifying." });
+  }
+  const input = z.object({
+    code: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit phone OTP code."),
+  }).parse(req.body);
+  if (!verifyOtpChallenge(store.phoneOtps, user.id, (c) => c.phone === user.phone, user.phone, input.code, res)) {
+    return;
+  }
+  user.phoneVerified = true;
+  store.recordAudit(user.id, "auth_phone_verified", "user", user.id);
+  res.json({ ok: true, user: publicUser(user), message: "Phone number verified successfully." });
 });
 app.post("/api/auth/login", (req, res) => {
   const input = z.object({ email: z.string().email(), password: z.string().min(1) }).parse(req.body);
@@ -395,7 +504,24 @@ app.patch("/api/account", (req, res) => {
     defaultAnonymous: z.boolean().optional(),
   }).parse(req.body);
   if (input.name !== undefined) user.name = input.name;
-  if (input.phone !== undefined) user.phone = input.phone || undefined;
+  if (input.phone !== undefined) {
+    const trimmed = input.phone.trim();
+    if (!trimmed) {
+      user.phone = undefined;
+      user.phoneVerified = false;
+      store.phoneOtps.delete(user.id);
+    } else {
+      const normalized = normalizePhoneNumber(trimmed);
+      if (!normalized) {
+        return res.status(400).json({ error: "Enter a valid Kenyan mobile number (e.g. 0712345678 or +254712345678)." });
+      }
+      if (normalized !== user.phone) {
+        user.phone = normalized;
+        user.phoneVerified = false;
+        store.phoneOtps.delete(user.id);
+      }
+    }
+  }
   if (input.gender !== undefined) user.gender = input.gender || undefined;
   if (input.defaultAnonymous !== undefined) user.defaultAnonymous = input.defaultAnonymous;
   store.recordAudit(user.id, "account_updated", "user", user.id);
@@ -582,7 +708,7 @@ app.post("/api/campaigns/:id/publish", (req, res) => {
   if (!campaign) return res.status(404).json({ error: "Campaign not found." });
   if (!canManage(req, campaign)) return res.status(403).json({ error: "You cannot publish this campaign." });
   const user = currentUser(req)!;
-  if (!user.emailVerified || !user.phoneVerified) return res.status(403).json({ error: "Verify both email and phone before publishing. Verification delivery is not configured in this MVP." });
+  if (!user.emailVerified || !user.phoneVerified) return res.status(403).json({ error: "Verify both your email and phone number on My account before publishing." });
   campaign.status = "published";
   res.json({ campaign: safeCampaign(campaign, true) });
 });

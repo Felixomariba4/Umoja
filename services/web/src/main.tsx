@@ -155,6 +155,7 @@ function App() {
   const [acceptedRules, setAcceptedRules] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [devOtpPreview, setDevOtpPreview] = useState("");
+  const [devPhoneOtpPreview, setDevPhoneOtpPreview] = useState("");
   const [defaultAnonymousPref, setDefaultAnonymousPref] = useState(true);
   const [createCategory, setCreateCategory] = useState("");
   const [createCustomCategory, setCreateCustomCategory] = useState("");
@@ -259,12 +260,14 @@ function App() {
         user: User;
         verification?: string;
         otp?: { sent: boolean; mode: string; devCode?: string };
+        phoneOtp?: { sent: boolean; mode: string; devCode?: string };
       }>(path, { method: "POST", body: JSON.stringify(payload) });
       setUser(response.user);
       if (response.user.defaultAnonymous !== undefined) setDefaultAnonymousPref(response.user.defaultAnonymous);
       setAcceptedRules(false);
       setDevOtpPreview(response.otp?.devCode ?? "");
-      navigate(mode === "signup" && !response.user.emailVerified ? "/account" : "/");
+      setDevPhoneOtpPreview(response.phoneOtp?.devCode ?? "");
+      navigate(mode === "signup" && (!response.user.emailVerified || !response.user.phoneVerified) ? "/account" : "/");
       alertMessage(response.verification || "You are signed in.");
     } catch (e) { setError(e instanceof Error ? e.message : "Sign-in failed."); }
     finally { setBusy(false); }
@@ -291,7 +294,7 @@ function App() {
     } catch (e) { setError(e instanceof Error ? e.message : "Could not save your fundraiser."); }
     finally { setBusy(false); }
   };
-  const logout = async () => { await api("/api/auth/logout", { method: "POST" }).catch(() => undefined); setUser(null); setDevOtpPreview(""); void refresh(); };
+  const logout = async () => { await api("/api/auth/logout", { method: "POST" }).catch(() => undefined); setUser(null); setDevOtpPreview(""); setDevPhoneOtpPreview(""); void refresh(); };
 
   return <div className="app-shell">
     <header className="topbar">
@@ -448,7 +451,7 @@ function App() {
         <p className="muted">Your account is private. Your personal data stays hidden from public views.</p>
         <label>{t.name}<input name="name" required minLength={2} maxLength={100} autoComplete="name" /></label>
         <label>{t.email}<input name="email" type="email" placeholder={t.emailPlaceholder} required autoComplete="email" /></label>
-        <label>Phone number (optional)<input name="phone" type="tel" autoComplete="tel" placeholder="+254…" /></label>
+        <label>Phone number (for SMS verification · optional)<input name="phone" type="tel" autoComplete="tel" placeholder="0712 345 678 or +254712345678" /></label>
         <label>Gender (optional)<select name="gender" defaultValue=""><option value="">Prefer not to say</option><option value="woman">Woman</option><option value="man">Man</option><option value="non_binary">Non-binary</option><option value="self_described">Self-described</option></select></label>
         <label>{t.password}<input name="password" type="password" required minLength={12} autoComplete="new-password" /></label>
         <div className="rules-embed-label"><span>{t.umojaRules}</span><small>v{UMOJA_RULES_VERSION}</small></div>
@@ -472,7 +475,7 @@ function App() {
       if (user) void api<{ user: User }>("/api/account", { method: "PATCH", body: JSON.stringify({ defaultAnonymous: val }) }).then((r) => setUser(r.user)).catch((e) => alertMessage(e.message, true));
     }} onNotice={alertMessage} />}
 
-    {screen === "account" && <MyAccountPage user={user} devOtpPreview={devOtpPreview} onDevOtpPreview={setDevOtpPreview} t={t} onNavigate={navigate} onUserUpdated={setUser} onLogout={logout} onNotice={alertMessage} />}
+    {screen === "account" && <MyAccountPage user={user} devOtpPreview={devOtpPreview} onDevOtpPreview={setDevOtpPreview} devPhoneOtpPreview={devPhoneOtpPreview} onDevPhoneOtpPreview={setDevPhoneOtpPreview} t={t} onNavigate={navigate} onUserUpdated={setUser} onLogout={logout} onNotice={alertMessage} />}
 
     {screen === "create" && <main className="content-page narrow-page"><button className="back-link" onClick={() => navigate("/")}>← {t.dashboard}</button><div className="eyebrow">A GOOD THING STARTS HERE</div><h1>{t.createTitle}<span className="heading-period">.</span></h1><p className="muted">Share your occasion, set a clear goal, and invite your people in.</p>
       {!user ? <div className="verification-callout"><b>Sign in first</b><p>Create an organizer account and agree to Umoja rules to save your fundraiser.</p><button className="button button-green" onClick={() => navigate("/signup")}>{t.register}<span>↗</span></button></div> :
@@ -489,7 +492,7 @@ function App() {
           <label>{t.recipient}<input name="recipientName" required minLength={2} maxLength={120} placeholder="Person, family or group" /></label>
           <div className="form-section-label"><span>03</span> SHARE WITH YOUR COMMUNITY</div>
           <fieldset><legend>{t.visibility}</legend><label className="radio-line"><input type="radio" name="access" value="public" defaultChecked />{t.public}</label><label className="radio-line"><input type="radio" name="access" value="unlisted" />{t.unlisted}</label></fieldset>
-          <div className="verification-callout"><span className="callout-symbol">i</span><p>Campaigns are saved as drafts. Verified email and phone are required to publish; verification delivery is not configured in this MVP.</p></div>
+          <div className="verification-callout"><span className="callout-symbol">i</span><p>Campaigns are saved as drafts. Verify both your email and phone number in My account before publishing.</p></div>
           <button className="button button-green full-width" disabled={busy}>{busy ? "Saving…" : t.saveDraft}<span>↗</span></button>
         </form>}
     </main>}
@@ -658,7 +661,19 @@ function Dashboard({ user, locale, onCreate, onOpen, onVerifyOtp, onNotice }: { 
   const [loading, setLoading] = useState(true);
   useEffect(() => { api<{ campaigns: Campaign[]; verified: boolean }>("/api/dashboard/campaigns").then((r) => { setItems(r.campaigns); setVerified(r.verified); }).catch((e) => onNotice(e.message, true)).finally(() => setLoading(false)); }, []);
   return <div className="dashboard-body">
-    {!verified && <div className="verification-callout dashboard-guest-callout"><span className="callout-symbol">!</span><p>{user.emailVerified ? "Email verified via OTP. Phone verification is still pending before publishing." : "Verify your email via 6-digit OTP to complete email verification."}</p>{!user.emailVerified && <button className="button button-outline" onClick={onVerifyOtp}>Verify email OTP</button>}</div>}
+    {!verified && (
+      <div className="verification-callout dashboard-guest-callout">
+        <span className="callout-symbol">!</span>
+        <p>
+          {!user.emailVerified && !user.phoneVerified
+            ? "Verify both your email OTP and phone SMS OTP in My account before publishing."
+            : !user.emailVerified
+              ? "Phone verified. Verify your email via 6-digit OTP to enable publishing."
+              : "Email verified. Verify your phone number via 6-digit SMS OTP to enable publishing."}
+        </p>
+        <button className="button button-outline" onClick={onVerifyOtp}>Verify on My account</button>
+      </div>
+    )}
     <div className="dashboard-section-heading"><div><h2>Your fundraisers</h2><p className="muted">Pledges and confirmed payments are shown separately.</p></div><button className="button button-outline" onClick={onCreate}>＋ Start a fundraiser</button></div>
     {loading ? <p className="muted">Loading your fundraisers…</p> : items.length ? <div className="dashboard-list">{items.map((c) => <button className="dashboard-row" key={c.id} onClick={() => onOpen(c.id)}><span className="row-category">{getCategoryLabel(c.category, locale, c.customCategory).slice(0, 1).toUpperCase()}</span><span className="row-title"><b>{c.title}</b><small>Ends {dateLabel(c.endsOn)} · {c.access === "unlisted" ? "Unlisted" : "Public"}</small></span><span className={`status-pill status-${c.status}`}>{c.status}</span><span className="row-raised">{money(c.raisedMinor)}<small>confirmed paid</small>{c.pledgedMinor > 0 && <small>{money(c.pledgedMinor)} pledged separately</small>}</span><span>↗</span></button>)}</div> :
       <div className="empty-state"><div className="empty-symbol">✳</div><h2>Your first fundraiser starts with a story.</h2><p>Bring your people together around a moment that matters.</p><button className="button button-green" onClick={onCreate}>Create a fundraiser<span>↗</span></button></div>}
@@ -666,9 +681,11 @@ function Dashboard({ user, locale, onCreate, onOpen, onVerifyOtp, onNotice }: { 
 }
 
 function MyAccountPage({
-  user, devOtpPreview, onDevOtpPreview, t, onNavigate, onUserUpdated, onLogout, onNotice,
+  user, devOtpPreview, onDevOtpPreview, devPhoneOtpPreview, onDevPhoneOtpPreview, t, onNavigate, onUserUpdated, onLogout, onNotice,
 }: {
-  user: User | null; devOtpPreview: string; onDevOtpPreview: (code: string) => void; t: typeof copy.en; onNavigate: (to: string) => void;
+  user: User | null; devOtpPreview: string; onDevOtpPreview: (code: string) => void;
+  devPhoneOtpPreview: string; onDevPhoneOtpPreview: (code: string) => void;
+  t: typeof copy.en; onNavigate: (to: string) => void;
   onUserUpdated: (user: User) => void; onLogout: () => Promise<void>; onNotice: (message: string, isError?: boolean) => void;
 }) {
   const [name, setName] = useState(user?.name ?? "");
@@ -676,11 +693,15 @@ function MyAccountPage({
   const [gender, setGender] = useState(user?.gender ?? "");
   const [otpCode, setOtpCode] = useState("");
   const [otpBusy, setOtpBusy] = useState(false);
+  const [phoneVerifyInput, setPhoneVerifyInput] = useState(user?.phone ?? "");
+  const [phoneOtpCode, setPhoneOtpCode] = useState("");
+  const [phoneOtpBusy, setPhoneOtpBusy] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setName(user?.name ?? "");
     setPhone(user?.phone ?? "");
+    setPhoneVerifyInput(user?.phone ?? "");
     setGender(user?.gender ?? "");
   }, [user]);
 
@@ -694,6 +715,42 @@ function MyAccountPage({
       onNotice(e instanceof Error ? e.message : "Could not send OTP code.", true);
     } finally {
       setOtpBusy(false);
+    }
+  };
+
+  const sendPhoneOtp = async () => {
+    setPhoneOtpBusy(true);
+    try {
+      const response = await api<{ ok: boolean; alreadyVerified?: boolean; devCode?: string; user: User; message: string }>("/api/auth/phone-otp/send", {
+        method: "POST",
+        body: JSON.stringify({ phone: phoneVerifyInput.trim() || undefined }),
+      });
+      onUserUpdated(response.user);
+      onDevPhoneOtpPreview(response.devCode ?? "");
+      onNotice(response.message);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : "Could not send phone OTP.", true);
+    } finally {
+      setPhoneOtpBusy(false);
+    }
+  };
+
+  const verifyPhoneOtp = async (event: FormEvent) => {
+    event.preventDefault();
+    setPhoneOtpBusy(true);
+    try {
+      const response = await api<{ ok: boolean; user: User; message: string }>("/api/auth/phone-otp/verify", {
+        method: "POST",
+        body: JSON.stringify({ code: phoneOtpCode.trim() }),
+      });
+      onUserUpdated(response.user);
+      onDevPhoneOtpPreview("");
+      setPhoneOtpCode("");
+      onNotice(response.message);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : "Could not verify phone OTP.", true);
+    } finally {
+      setPhoneOtpBusy(false);
     }
   };
 
@@ -794,6 +851,45 @@ function MyAccountPage({
           />
           <button type="submit" className="button button-green" disabled={otpBusy}>{otpBusy ? "Checking…" : "Verify OTP"}</button>
           <button type="button" className="button button-outline" disabled={otpBusy} onClick={() => void sendOtp()}>Resend OTP</button>
+        </form>
+      </section>
+    )}
+
+    {!user.phoneVerified && (
+      <section className="create-form otp-box" aria-label="Phone OTP verification">
+        <div className="form-section-label"><span>SMS</span> VERIFY YOUR PHONE NUMBER {user.phone ? `(${user.phone})` : ""}</div>
+        <p className="muted">Enter your Kenyan or international mobile number (<code>0712…</code> or <code>+254…</code>), send a 6-digit SMS code, and confirm it below.</p>
+        <div className="otp-form-row" style={{ marginBottom: 12 }}>
+          <input
+            type="tel"
+            value={phoneVerifyInput}
+            onChange={(e) => setPhoneVerifyInput(e.target.value)}
+            placeholder="0712 345 678 or +254712345678"
+            aria-label="Phone number for SMS verification"
+          />
+          <button type="button" className="button button-outline" disabled={phoneOtpBusy} onClick={() => void sendPhoneOtp()}>
+            {phoneOtpBusy ? "Sending…" : user.phone ? "Send / Resend SMS OTP" : "Send SMS OTP"}
+          </button>
+        </div>
+        {devPhoneOtpPreview && (
+          <div className="verification-callout">
+            <span className="callout-symbol">i</span>
+            <p><b>Dev preview Phone OTP</b> (add Africa's Talking or Twilio keys in <code>.env</code> for live SMS): <b>{devPhoneOtpPreview}</b></p>
+          </div>
+        )}
+        <form className="otp-form-row" onSubmit={(e) => void verifyPhoneOtp(e)}>
+          <input
+            value={phoneOtpCode}
+            onChange={(e) => setPhoneOtpCode(e.target.value)}
+            placeholder="6-digit SMS OTP"
+            inputMode="numeric"
+            pattern="[0-9]{6}"
+            maxLength={6}
+            required
+          />
+          <button type="submit" className="button button-green" disabled={phoneOtpBusy || !user.phone}>
+            {phoneOtpBusy ? "Checking…" : "Verify Phone OTP"}
+          </button>
         </form>
       </section>
     )}

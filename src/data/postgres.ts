@@ -8,6 +8,13 @@ export interface EmailOtpChallenge {
   attempts: number;
 }
 
+export interface PhoneOtpChallenge {
+  phone: string;
+  codeHash: string;
+  expiresAt: string;
+  attempts: number;
+}
+
 export interface PersistedState {
   users: [string, User][];
   sessions: [string, string][];
@@ -19,6 +26,7 @@ export interface PersistedState {
   processedWebhooks: string[];
   auditLog: { id: string; actorUserId: string | null; action: string; targetType: string; targetId: string; createdAt: string }[];
   emailOtps?: [string, EmailOtpChallenge][];
+  phoneOtps?: [string, PhoneOtpChallenge][];
 }
 
 export class PostgresPersistence {

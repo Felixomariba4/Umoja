@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Campaign, Contribution, CurrencyCode, PaymentGateway, Pledge, Report, User } from "../domain/types.js";
-import { EmailOtpChallenge, PostgresPersistence } from "./postgres.js";
+import { EmailOtpChallenge, PhoneOtpChallenge, PostgresPersistence } from "./postgres.js";
 
 /**
  * The Maps are the request-time cache. When DATABASE_URL is configured, the
@@ -17,6 +17,7 @@ export class Store {
   paymentAttempts = new Map<string, { reference: string; contributionId: string; amountMinor: number; currency: CurrencyCode; provider?: PaymentGateway; providerOrderId?: string }>();
   processedWebhooks = new Set<string>();
   emailOtps = new Map<string, EmailOtpChallenge>();
+  phoneOtps = new Map<string, PhoneOtpChallenge>();
   auditLog: { id: string; actorUserId: string | null; action: string; targetType: string; targetId: string; createdAt: string }[] = [];
   private persistence?: PostgresPersistence;
   private persistQueue: Promise<void> = Promise.resolve();
@@ -40,6 +41,7 @@ export class Store {
         this.paymentAttempts = new Map(state.paymentAttempts);
         this.processedWebhooks = new Set(state.processedWebhooks);
         this.emailOtps = new Map(state.emailOtps ?? []);
+        this.phoneOtps = new Map(state.phoneOtps ?? []);
         this.auditLog = state.auditLog;
       }
     } catch (error) {
@@ -61,6 +63,7 @@ export class Store {
       paymentAttempts: [...this.paymentAttempts],
       processedWebhooks: [...this.processedWebhooks],
       emailOtps: [...this.emailOtps],
+      phoneOtps: [...this.phoneOtps],
       auditLog: this.auditLog,
     };
     const save = this.persistQueue.then(() => this.persistence!.save(snapshot));
