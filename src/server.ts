@@ -386,19 +386,27 @@ app.post("/api/auth/otp/send", async (req, res) => {
   if (user.emailVerified) {
     return res.json({ ok: true, alreadyVerified: true, message: "Your email is already verified." });
   }
-  const otpResult = await issueEmailOtpForUser(user);
-  if (!otpResult.delivered) {
-    return res.status(503).json({ error: "Email OTP delivery failed or is not configured on the server." });
+  try {
+    const otpResult = await issueEmailOtpForUser(user);
+    if (!otpResult.delivered) {
+      return res.status(503).json({ error: "Email OTP delivery is not configured on the server." });
+    }
+    const isLive = otpResult.mode === "smtp" || otpResult.mode === "brevo";
+    res.json({
+      ok: true,
+      mode: otpResult.mode,
+      devCode: otpResult.devCode,
+      message: isLive
+        ? `Verification OTP sent to ${user.email}.`
+        : `Dev OTP generated for ${user.email} (check server log or preview).`,
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error("Failed to send email OTP:", detail);
+    return res.status(502).json({
+      error: detail.startsWith("Brevo ") ? detail : "Could not send verification email right now. Check server email settings.",
+    });
   }
-  const isLive = otpResult.mode === "smtp" || otpResult.mode === "brevo";
-  res.json({
-    ok: true,
-    mode: otpResult.mode,
-    devCode: otpResult.devCode,
-    message: isLive
-      ? `Verification OTP sent to ${user.email}.`
-      : `Dev OTP generated for ${user.email} (check server log or preview).`,
-  });
 });
 
 app.post("/api/auth/otp/verify", async (req, res) => {

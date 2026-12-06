@@ -3,7 +3,7 @@ import nodemailer from "nodemailer";
 
 export interface OtpSendResult {
   delivered: boolean;
-  mode: "brevo" | "smtp" | "africastalking" | "twilio-verify" | "twilio" | "dev-preview" | "unconfigured";
+  mode: "brevo" | "smtp" | "mobilesasa" | "africastalking" | "twilio-verify" | "twilio" | "dev-preview" | "unconfigured";
   devCode?: string;
 }
 
@@ -49,6 +49,9 @@ export async function sendOtpEmail(toEmail: string, code: string): Promise<OtpSe
   const brevoKey = process.env.BREVO_API_KEY?.trim();
 
   if (brevoKey) {
+    if (brevoKey.startsWith("xsmtpsib-")) {
+      throw new Error("Brevo key error: BREVO_API_KEY holds an SMTP key (xsmtpsib-). Generate an API v3 key (xkeysib-...) under Brevo -> API keys & MCP.");
+    }
     const response = await fetch("https://api.brevo.com/v3/smtp/email", {
       method: "POST",
       headers: {
@@ -103,6 +106,29 @@ export async function sendOtpEmail(toEmail: string, code: string): Promise<OtpSe
 /** Sends a 6-digit phone OTP via Africa's Talking SMS, Twilio SMS/WhatsApp, or local dev preview outside production. */
 export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<OtpSendResult> {
   const message = `Your Umoja 6-digit verification code is ${code}. Expires in 10 minutes. Never share this code.`;
+
+  const mobileSasaKey = process.env.MOBILESASA_API_KEY?.trim();
+  const mobileSasaSenderId = process.env.MOBILESASA_SENDER_ID?.trim() || "MOBILESASA";
+  if (mobileSasaKey) {
+    const response = await fetch("https://api.mobilesasa.com/v1/send/message", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${mobileSasaKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        senderID: mobileSasaSenderId,
+        phone: toPhoneE164,
+        message,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const body = (await response.json().catch(() => ({}))) as { status?: boolean; message?: string };
+    if (!response.ok || body.status === false) {
+      throw new Error(body.message ? `MobileSasa error (${response.status}): ${body.message}` : `MobileSasa SMS failed (${response.status}).`);
+    }
+    return { delivered: true, mode: "mobilesasa" };
+  }
 
   const atApiKey = process.env.AFRICASTALKING_API_KEY?.trim();
   const atUsername = process.env.AFRICASTALKING_USERNAME?.trim();
@@ -220,22 +246,25 @@ export function otpDeliveryStatus() {
   const smtpReady = Boolean(process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim());
   const emailProvider = brevoReady ? "brevo" : smtpReady ? "smtp" : "unconfigured";
 
+  const mobileSasaReady = Boolean(process.env.MOBILESASA_API_KEY?.trim());
   const atReady = Boolean(process.env.AFRICASTALKING_API_KEY?.trim() && process.env.AFRICASTALKING_USERNAME?.trim());
   const twilioSid = Boolean(process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim());
   const twilioVerifyReady = Boolean(twilioSid && process.env.TWILIO_VERIFY_SERVICE_SID?.trim());
   const twilioMsgReady = Boolean(twilioSid && process.env.TWILIO_FROM_NUMBER?.trim());
-  const phoneProvider = atReady
-    ? "africastalking"
-    : twilioVerifyReady
-      ? "twilio-verify"
-      : twilioMsgReady
-        ? "twilio"
-        : "unconfigured";
+  const phoneProvider = mobileSasaReady
+    ? "mobilesasa"
+    : atReady
+      ? "africastalking"
+      : twilioVerifyReady
+        ? "twilio-verify"
+        : twilioMsgReady
+          ? "twilio"
+          : "unconfigured";
 
   return {
     emailSmtpConfigured: emailProvider !== "unconfigured",
     emailProvider: emailProvider as "brevo" | "smtp" | "unconfigured",
     phoneSmsConfigured: phoneProvider !== "unconfigured",
-    phoneProvider: phoneProvider as "africastalking" | "twilio-verify" | "twilio" | "unconfigured",
+    phoneProvider: phoneProvider as "mobilesasa" | "africastalking" | "twilio-verify" | "twilio" | "unconfigured",
   };
 }

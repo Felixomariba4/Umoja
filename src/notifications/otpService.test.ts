@@ -123,5 +123,17 @@ describe("Kenyan phone normalization and SMS OTP delivery", () => {
     expect(await sendPhoneOtp("+254746144228", "000000")).toEqual({ delivered: true, mode: "twilio-verify" });
     expect(await verifyTwilioVerifyCode("+254746144228", "123456")).toBe(true);
     expect(await verifyTwilioVerifyCode("+254746144228", "999999")).toBe(false);
+
+    process.env.BREVO_API_KEY = "xsmtpsib-wrong-key";
+    await expect(sendOtpEmail("user@example.test", "123456")).rejects.toThrow(/xkeysib-/i);
+
+    process.env.MOBILESASA_API_KEY = "mbs_test_123";
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe("https://api.mobilesasa.com/v1/send/message");
+      expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer mbs_test_123");
+      expect(JSON.parse(String(init?.body ?? "{}"))).toMatchObject({ senderID: "MOBILESASA", phone: "+254746144228" });
+      return new Response(JSON.stringify({ status: true, responseCode: "0200", message: "Accepted" }), { status: 200 });
+    }));
+    expect(await sendPhoneOtp("+254746144228", "654321")).toEqual({ delivered: true, mode: "mobilesasa" });
   });
 });
