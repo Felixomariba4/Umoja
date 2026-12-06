@@ -67,6 +67,7 @@ describe("Kenyan phone normalization and SMS OTP delivery", () => {
     delete process.env.AFRICASTALKING_USERNAME;
     delete process.env.BREVO_API_KEY;
     delete process.env.TWILIO_VERIFY_SERVICE_SID;
+    delete process.env.REQUIRE_PHONE_VERIFICATION;
     process.env.SMTP_USER = "umoja@example.test";
     process.env.SMTP_PASS = "app-pass-16chars";
     process.env.TWILIO_ACCOUNT_SID = "AC123";
@@ -78,6 +79,7 @@ describe("Kenyan phone normalization and SMS OTP delivery", () => {
       emailProvider: "smtp",
       phoneSmsConfigured: true,
       phoneProvider: "twilio",
+      requirePhoneVerification: true,
     });
 
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: 21408, message: "Geo permission" }), { status: 400 })));
@@ -90,6 +92,7 @@ describe("Kenyan phone normalization and SMS OTP delivery", () => {
   it("delivers email via Brevo HTTPS API and phone OTP via Twilio Verify API when configured", async () => {
     delete process.env.AFRICASTALKING_API_KEY;
     delete process.env.AFRICASTALKING_USERNAME;
+    delete process.env.REQUIRE_PHONE_VERIFICATION;
     process.env.BREVO_API_KEY = "xkeysib-test-123";
     process.env.SMTP_FROM = "felix@example.test";
     process.env.TWILIO_ACCOUNT_SID = "AC123";
@@ -101,6 +104,7 @@ describe("Kenyan phone normalization and SMS OTP delivery", () => {
       emailProvider: "brevo",
       phoneSmsConfigured: true,
       phoneProvider: "twilio-verify",
+      requirePhoneVerification: true,
     });
 
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -146,5 +150,22 @@ describe("Kenyan phone normalization and SMS OTP delivery", () => {
       return new Response(JSON.stringify({ sid: "SM_1" }), { status: 201 });
     }));
     expect(await sendPhoneOtp("+254746144228", "654321")).toEqual({ delivered: true, mode: "twilio" });
+
+    process.env.PHONE_OTP_PROVIDER = "auto";
+    process.env.MOBILESASA_API_KEY = "mbs_test_123";
+    process.env.TWILIO_FROM_NUMBER = "whatsapp:+14155238886";
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("api.mobilesasa.com")) {
+        return new Response(JSON.stringify({ status: false, message: "Trial sender restricted to registered phone" }), { status: 403 });
+      }
+      return new Response(JSON.stringify({ sid: "SM_fallback" }), { status: 201 });
+    }));
+    expect(await sendPhoneOtp("+254799111222", "654321")).toEqual({ delivered: true, mode: "twilio" });
+
+    delete process.env.TWILIO_ACCOUNT_SID;
+    await expect(sendPhoneOtp("+254799111222", "654321")).rejects.toThrow(/Business Registration Certificate/i);
+
+    process.env.REQUIRE_PHONE_VERIFICATION = "false";
+    expect(otpDeliveryStatus().requirePhoneVerification).toBe(false);
   });
 });

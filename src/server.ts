@@ -319,6 +319,14 @@ async function verifyOtpChallenge<T extends { codeHash: string; expiresAt: strin
   return true;
 }
 
+function phoneVerificationRequired() {
+  return process.env.REQUIRE_PHONE_VERIFICATION !== "false";
+}
+
+function userCanPublish(user: NonNullable<ReturnType<typeof currentUser>>) {
+  return user.emailVerified && (!phoneVerificationRequired() || user.phoneVerified);
+}
+
 app.post("/api/auth/register", async (req, res) => {
   const input = z.object({
     name: z.string().trim().min(2).max(100),
@@ -357,9 +365,11 @@ app.post("/api/auth/register", async (req, res) => {
     console.error("Failed to send registration OTP email:", error instanceof Error ? error.message : error);
     return { delivered: false, mode: "unconfigured" as const, devCode: undefined };
   });
+  let phoneOtpError: string | undefined;
   const phoneOtpResult = normalizedPhone
     ? await issuePhoneOtpForUser(user, normalizedPhone).catch((error) => {
-        console.error("Failed to send registration phone OTP:", error instanceof Error ? error.message : error);
+        phoneOtpError = error instanceof Error ? error.message : String(error);
+        console.error("Failed to send registration phone OTP:", phoneOtpError);
         return { delivered: false, mode: "unconfigured" as const, devCode: undefined };
       })
     : undefined;
@@ -368,15 +378,16 @@ app.post("/api/auth/register", async (req, res) => {
   const emailDeliveredLive = otpResult.mode === "smtp" || otpResult.mode === "brevo";
   res.status(201).json({
     user: publicUser(user),
+    requirePhoneVerification: phoneVerificationRequired(),
     otp: { sent: otpResult.delivered, mode: otpResult.mode, devCode: otpResult.devCode },
     phoneOtp: phoneOtpResult
-      ? { sent: phoneOtpResult.delivered, mode: phoneOtpResult.mode, devCode: phoneOtpResult.devCode }
+      ? { sent: phoneOtpResult.delivered, mode: phoneOtpResult.mode, devCode: phoneOtpResult.devCode, error: phoneOtpError }
       : undefined,
     verification: emailDeliveredLive
-      ? `A 6-digit verification code was sent to ${user.email}.${phoneOtpResult?.delivered ? ` Phone verification code also sent to ${normalizedPhone}.` : ""}`
+      ? `A 6-digit verification code was sent to ${user.email}.${phoneOtpResult?.delivered ? ` Phone verification code also sent to ${normalizedPhone}.` : phoneOtpError ? ` (Phone SMS note: ${phoneOtpError})` : ""}`
       : otpResult.delivered
         ? "Dev OTP preview generated on My account (configure BREVO_API_KEY / SMS keys for live inbox/SMS delivery)."
-        : "Account created! Complete Email & Phone verification below on My account.",
+        : "Account created! Complete Email verification below on My account.",
   });
 });
 
@@ -460,8 +471,9 @@ app.post("/api/auth/phone-otp/send", async (req, res) => {
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     console.error("Failed to send phone OTP:", detail);
+    const isActionable = detail.startsWith("Twilio ") || detail.startsWith("MobileSasa ") || detail.startsWith("Africa's Talking ");
     return res.status(502).json({
-      error: detail.startsWith("Twilio ") ? detail : "Could not send verification SMS right now. Please try again.",
+      error: isActionable ? detail : "Could not send verification SMS right now. Please try again.",
     });
   }
 });
@@ -510,7 +522,7 @@ function publicUser(user: NonNullable<ReturnType<typeof currentUser>>) {
 }
 app.get("/api/auth/me", (req, res) => {
   const user = currentUser(req);
-  res.json({ user: user ? publicUser(user) : null });
+  res.json({ user: user ? publicUser(user) : null, requirePhoneVerification: phoneVerificationRequired() });
 });
 app.patch("/api/account", (req, res) => {
   if (!requireUser(req, res)) return;
@@ -685,7 +697,7 @@ app.get("/api/dashboard/campaigns", (req, res) => {
   if (!requireUser(req, res)) return;
   const user = currentUser(req)!;
   const campaigns = [...store.campaigns.values()].filter((c) => c.organizerId === user.id).map((campaign) => safeCampaign(campaign, true));
-  res.json({ campaigns, verified: user.emailVerified && user.phoneVerified });
+  res.json({ campaigns, verified: userCanPublish(user), requirePhoneVerification: phoneVerificationRequired() });
 });
 app.post("/api/campaigns", (req, res) => {
   if (!requireUser(req, res)) return;
@@ -702,7 +714,12 @@ app.post("/api/campaigns", (req, res) => {
     updates: [], photos: [], comments: [], createdAt: new Date().toISOString(),
   };
   store.campaigns.set(campaign.id, campaign);
-  res.status(201).json({ campaign: safeCampaign(campaign, true), message: "Saved as a draft. Verified email and phone are required before publishing." });
+  res.status(201).json({
+    campaign: safeCampaign(campaign, true),
+    message: phoneVerificationRequired()
+      ? "Saved as a draft. Verified email and phone are required before publishing."
+      : "Saved as a draft. Email verification is required before publishing.",
+  });
 });
 app.get("/api/campaigns/:id", (req, res) => {
   const campaign = store.campaigns.get(req.params.id);
@@ -726,7 +743,13 @@ app.post("/api/campaigns/:id/publish", (req, res) => {
   if (!campaign) return res.status(404).json({ error: "Campaign not found." });
   if (!canManage(req, campaign)) return res.status(403).json({ error: "You cannot publish this campaign." });
   const user = currentUser(req)!;
-  if (!user.emailVerified || !user.phoneVerified) return res.status(403).json({ error: "Verify both your email and phone number on My account before publishing." });
+  if (!userCanPublish(user)) {
+    return res.status(403).json({
+      error: phoneVerificationRequired()
+        ? "Verify both your email and phone number on My account before publishing."
+        : "Verify your email address via OTP on My account before publishing.",
+    });
+  }
   campaign.status = "published";
   res.json({ campaign: safeCampaign(campaign, true) });
 });

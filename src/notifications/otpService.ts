@@ -7,6 +7,31 @@ export interface OtpSendResult {
   devCode?: string;
 }
 
+type ActivePhoneProvider = "mobilesasa" | "africastalking" | "twilio-verify" | "twilio";
+
+function configuredPhoneProviders(): ActivePhoneProvider[] {
+  const mobileSasaReady = Boolean(process.env.MOBILESASA_API_KEY?.trim());
+  const atReady = Boolean(process.env.AFRICASTALKING_API_KEY?.trim() && process.env.AFRICASTALKING_USERNAME?.trim());
+  const twilioSid = Boolean(process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim());
+  const twilioVerifyReady = Boolean(twilioSid && process.env.TWILIO_VERIFY_SERVICE_SID?.trim());
+  const twilioMsgReady = Boolean(twilioSid && process.env.TWILIO_FROM_NUMBER?.trim());
+
+  const preferred = (process.env.PHONE_OTP_PROVIDER || "auto").trim().toLowerCase();
+  if (preferred === "twilio" || preferred === "twilio-verify") {
+    if (preferred === "twilio-verify") return twilioVerifyReady ? ["twilio-verify"] : [];
+    return twilioMsgReady ? ["twilio"] : twilioVerifyReady ? ["twilio-verify"] : [];
+  }
+  if (preferred === "mobilesasa") return mobileSasaReady ? ["mobilesasa"] : [];
+  if (preferred === "africastalking") return atReady ? ["africastalking"] : [];
+
+  const list: ActivePhoneProvider[] = [];
+  if (mobileSasaReady) list.push("mobilesasa");
+  if (atReady) list.push("africastalking");
+  if (twilioVerifyReady) list.push("twilio-verify");
+  if (twilioMsgReady) list.push("twilio");
+  return list;
+}
+
 /** Normalizes Kenyan local numbers (07xx/01xx/2547xx) and E.164 numbers (+254...) into canonical E.164 format. */
 export function normalizePhoneNumber(raw: string): string | null {
   const cleaned = raw.trim().replace(/[\s()-]+/g, "");
@@ -103,31 +128,8 @@ export async function sendOtpEmail(toEmail: string, code: string): Promise<OtpSe
   return { delivered: true, mode: "dev-preview", devCode: code };
 }
 
-type ResolvedPhoneProvider = "mobilesasa" | "africastalking" | "twilio-verify" | "twilio" | "unconfigured";
-
-function resolvePhoneProvider(): ResolvedPhoneProvider {
-  const mobileSasaReady = Boolean(process.env.MOBILESASA_API_KEY?.trim());
-  const atReady = Boolean(process.env.AFRICASTALKING_API_KEY?.trim() && process.env.AFRICASTALKING_USERNAME?.trim());
-  const twilioSid = Boolean(process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim());
-  const twilioVerifyReady = Boolean(twilioSid && process.env.TWILIO_VERIFY_SERVICE_SID?.trim());
-  const twilioMsgReady = Boolean(twilioSid && process.env.TWILIO_FROM_NUMBER?.trim());
-
-  const preferred = (process.env.PHONE_OTP_PROVIDER || "auto").trim().toLowerCase();
-  if (preferred === "twilio" || preferred === "twilio-verify") {
-    if (preferred === "twilio-verify" && twilioVerifyReady) return "twilio-verify";
-    if (preferred === "twilio" && twilioMsgReady) return "twilio";
-    if (twilioVerifyReady) return "twilio-verify";
-    if (twilioMsgReady) return "twilio";
-    return "unconfigured";
-  }
-  if (preferred === "mobilesasa") return mobileSasaReady ? "mobilesasa" : "unconfigured";
-  if (preferred === "africastalking") return atReady ? "africastalking" : "unconfigured";
-
-  if (mobileSasaReady) return "mobilesasa";
-  if (atReady) return "africastalking";
-  if (twilioVerifyReady) return "twilio-verify";
-  if (twilioMsgReady) return "twilio";
-  return "unconfigured";
+function resolvePhoneProvider(): ActivePhoneProvider | "unconfigured" {
+  return configuredPhoneProviders()[0] ?? "unconfigured";
 }
 
 function formatTwilioError(status: number, errBody: { code?: number; message?: string }, isVerify: boolean): Error {
@@ -145,11 +147,7 @@ function formatTwilioError(status: number, errBody: { code?: number; message?: s
   return new Error(errBody.message ? `${prefix} error (${status}): ${errBody.message}` : `${prefix} delivery failed (${status}).`);
 }
 
-/** Sends a 6-digit phone OTP via the active provider (MobileSasa, Africa's Talking, Twilio Verify, or Twilio SMS/WhatsApp). */
-export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<OtpSendResult> {
-  const message = `Your Umoja 6-digit verification code is ${code}. Expires in 10 minutes. Never share this code.`;
-  const provider = resolvePhoneProvider();
-
+async function deliverViaPhoneProvider(provider: ActivePhoneProvider, toPhoneE164: string, message: string): Promise<OtpSendResult> {
   if (provider === "mobilesasa") {
     const mobileSasaKey = process.env.MOBILESASA_API_KEY!.trim();
     const mobileSasaSenderId = process.env.MOBILESASA_SENDER_ID?.trim() || "MOBILESASA";
@@ -164,7 +162,11 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
     });
     const body = (await response.json().catch(() => ({}))) as { status?: boolean; message?: string };
     if (!response.ok || body.status === false) {
-      throw new Error(body.message ? `MobileSasa error (${response.status}): ${body.message}` : `MobileSasa SMS failed (${response.status}).`);
+      const rawMsg = body.message || "";
+      if (response.status === 403 || /trial|sender|registered/i.test(rawMsg)) {
+        throw new Error("MobileSasa trial only sends SMS to the platform owner's registered phone until a Business Registration Certificate unlocks full Sender ID access.");
+      }
+      throw new Error(rawMsg ? `MobileSasa error (${response.status}): ${rawMsg}` : `MobileSasa SMS failed (${response.status}).`);
     }
     return { delivered: true, mode: "mobilesasa" };
   }
@@ -186,6 +188,7 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
         "Content-Type": "application/x-www-form-urlencoded",
       },
       body: params.toString(),
+      signal: AbortSignal.timeout(8000),
     });
     if (!response.ok) {
       throw new Error(`Africa's Talking SMS failed (${response.status}).`);
@@ -215,28 +218,44 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
     return { delivered: true, mode: "twilio-verify" };
   }
 
-  if (provider === "twilio") {
-    const twilioSid = process.env.TWILIO_ACCOUNT_SID!.trim();
-    const twilioToken = process.env.TWILIO_AUTH_TOKEN!.trim();
-    const twilioFrom = process.env.TWILIO_FROM_NUMBER!.trim();
-    const isWhatsApp = twilioFrom.startsWith("whatsapp:");
-    const recipient = isWhatsApp ? `whatsapp:${toPhoneE164}` : toPhoneE164;
-    const params = new URLSearchParams({ From: twilioFrom, To: recipient, Body: message });
-    const basic = Buffer.from(`${twilioSid}:${twilioToken}`).toString("base64");
-    const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(twilioSid)}/Messages.json`, {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${basic}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: params.toString(),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) {
-      const errBody = (await response.json().catch(() => ({}))) as { code?: number; message?: string };
-      throw formatTwilioError(response.status, errBody, false);
+  const twilioSid = process.env.TWILIO_ACCOUNT_SID!.trim();
+  const twilioToken = process.env.TWILIO_AUTH_TOKEN!.trim();
+  const twilioFrom = process.env.TWILIO_FROM_NUMBER!.trim();
+  const isWhatsApp = twilioFrom.startsWith("whatsapp:");
+  const recipient = isWhatsApp ? `whatsapp:${toPhoneE164}` : toPhoneE164;
+  const params = new URLSearchParams({ From: twilioFrom, To: recipient, Body: message });
+  const basic = Buffer.from(`${twilioSid}:${twilioToken}`).toString("base64");
+  const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(twilioSid)}/Messages.json`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${basic}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: params.toString(),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) {
+    const errBody = (await response.json().catch(() => ({}))) as { code?: number; message?: string };
+    throw formatTwilioError(response.status, errBody, false);
+  }
+  return { delivered: true, mode: "twilio" };
+}
+
+/** Sends a 6-digit phone OTP via configured SMS providers (with auto-fallback across providers) or local dev preview. */
+export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<OtpSendResult> {
+  const message = `Your Umoja 6-digit verification code is ${code}. Expires in 10 minutes. Never share this code.`;
+  const providers = configuredPhoneProviders();
+
+  if (providers.length > 0) {
+    let firstError: unknown;
+    for (const provider of providers) {
+      try {
+        return await deliverViaPhoneProvider(provider, toPhoneE164, message);
+      } catch (error) {
+        if (!firstError) firstError = error;
+      }
     }
-    return { delivered: true, mode: "twilio" };
+    throw firstError instanceof Error ? firstError : new Error("Could not send verification SMS.");
   }
 
   if (process.env.NODE_ENV === "production") {
@@ -280,5 +299,6 @@ export function otpDeliveryStatus() {
     emailProvider: emailProvider as "brevo" | "smtp" | "unconfigured",
     phoneSmsConfigured: phoneProvider !== "unconfigured",
     phoneProvider,
+    requirePhoneVerification: process.env.REQUIRE_PHONE_VERIFICATION !== "false",
   };
 }

@@ -161,18 +161,28 @@ function App() {
   const [createCategory, setCreateCategory] = useState("");
   const [createCustomCategory, setCreateCustomCategory] = useState("");
   const [providers, setProviders] = useState<ProviderStatusMap | null>(null);
+  const [requirePhoneVerification, setRequirePhoneVerification] = useState(true);
+
+  const closeMenu = () => {
+    const drawer = document.getElementById("umoja-side-drawer");
+    if (drawer && document.activeElement instanceof HTMLElement && drawer.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+    setMenuOpen(false);
+  };
 
   const refresh = async () => {
     try {
-      const [{ campaigns: all }, { user: account }, providerRes] = await Promise.all([
+      const [{ campaigns: all }, authMe, providerRes] = await Promise.all([
         api<{ campaigns: Campaign[] }>("/api/campaigns"),
-        api<{ user: User | null }>("/api/auth/me"),
+        api<{ user: User | null; requirePhoneVerification?: boolean }>("/api/auth/me"),
         api<{ providers: ProviderStatusMap }>("/api/payments/providers").catch(() => ({ providers: null })),
       ]);
       setCampaigns(all);
-      setUser(account);
+      setUser(authMe.user);
+      if (authMe.requirePhoneVerification !== undefined) setRequirePhoneVerification(authMe.requirePhoneVerification);
       if (providerRes.providers) setProviders(providerRes.providers);
-      if (account?.defaultAnonymous !== undefined) setDefaultAnonymousPref(account.defaultAnonymous);
+      if (authMe.user?.defaultAnonymous !== undefined) setDefaultAnonymousPref(authMe.user.defaultAnonymous);
     } catch (e) { setError(e instanceof Error ? e.message : "API is unavailable."); }
   };
   useEffect(() => {
@@ -211,7 +221,7 @@ function App() {
     window.history.pushState({}, "", to);
     const path = new URL(to, window.location.origin).pathname;
     setScreen(screenFromPath(path));
-    setMenuOpen(false);
+    closeMenu();
     setSelected(null); setNotice(""); setError(""); setAuthError("");
     if (path === "/" || path === "/dashboard") void refresh();
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -277,16 +287,19 @@ function App() {
       const path = mode === "signup" ? "/api/auth/register" : "/api/auth/login";
       const response = await api<{
         user: User;
+        requirePhoneVerification?: boolean;
         verification?: string;
         otp?: { sent: boolean; mode: string; devCode?: string };
-        phoneOtp?: { sent: boolean; mode: string; devCode?: string };
+        phoneOtp?: { sent: boolean; mode: string; devCode?: string; error?: string };
       }>(path, { method: "POST", body: JSON.stringify(payload) });
       setUser(response.user);
+      if (response.requirePhoneVerification !== undefined) setRequirePhoneVerification(response.requirePhoneVerification);
       if (response.user.defaultAnonymous !== undefined) setDefaultAnonymousPref(response.user.defaultAnonymous);
       setAcceptedRules(false);
       setDevOtpPreview(response.otp?.devCode ?? "");
       setDevPhoneOtpPreview(response.phoneOtp?.devCode ?? "");
-      navigate(mode === "signup" && (!response.user.emailVerified || !response.user.phoneVerified) ? "/account" : "/");
+      const needsVerify = !response.user.emailVerified || ((response.requirePhoneVerification ?? requirePhoneVerification) && !response.user.phoneVerified);
+      navigate(mode === "signup" && needsVerify ? "/account" : "/");
       alertMessage(response.verification || "You are signed in.");
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Sign-in failed.";
@@ -331,18 +344,18 @@ function App() {
     <button
       type="button"
       className="left-menu-fab"
-      onClick={() => setMenuOpen((open) => !open)}
+      onClick={() => (menuOpen ? closeMenu() : setMenuOpen(true))}
       aria-label={menuOpen ? t.menuClose : t.menuOpen}
       aria-expanded={menuOpen}
       aria-controls="umoja-side-drawer"
     >
       <span aria-hidden="true">{menuOpen ? "✕" : "☰"}</span>
     </button>
-    {menuOpen && <div className="side-drawer-backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
+    {menuOpen && <div className="side-drawer-backdrop" onClick={closeMenu} aria-hidden="true" />}
     <aside id="umoja-side-drawer" className={`side-drawer ${menuOpen ? "open" : ""}`} aria-label="Site navigation menu" aria-hidden={!menuOpen}>
       <div className="side-drawer-head">
         <span className="brand"><span className="brand-mark">u</span><span>umoja</span></span>
-        <button type="button" className="side-drawer-close" onClick={() => setMenuOpen(false)} aria-label={t.menuClose}>×</button>
+        <button type="button" className="side-drawer-close" onClick={closeMenu} aria-label={t.menuClose}>×</button>
       </div>
       <nav className="side-drawer-nav" aria-label="Main menu">
         <button className={`side-drawer-link ${screen === "dashboard" ? "active" : ""}`} onClick={() => navigate("/")}>{t.dashboard}</button>
@@ -501,7 +514,7 @@ function App() {
       if (user) void api<{ user: User }>("/api/account", { method: "PATCH", body: JSON.stringify({ defaultAnonymous: val }) }).then((r) => setUser(r.user)).catch((e) => alertMessage(e.message, true));
     }} onNotice={alertMessage} />}
 
-    {screen === "account" && <MyAccountPage user={user} devOtpPreview={devOtpPreview} onDevOtpPreview={setDevOtpPreview} devPhoneOtpPreview={devPhoneOtpPreview} onDevPhoneOtpPreview={setDevPhoneOtpPreview} t={t} onNavigate={navigate} onUserUpdated={setUser} onLogout={logout} onNotice={alertMessage} />}
+    {screen === "account" && <MyAccountPage user={user} requirePhoneVerification={requirePhoneVerification} devOtpPreview={devOtpPreview} onDevOtpPreview={setDevOtpPreview} devPhoneOtpPreview={devPhoneOtpPreview} onDevPhoneOtpPreview={setDevPhoneOtpPreview} t={t} onNavigate={navigate} onUserUpdated={setUser} onLogout={logout} onNotice={alertMessage} />}
 
     {screen === "create" && <main className="content-page narrow-page"><button className="back-link" onClick={() => navigate("/")}>← {t.dashboard}</button><div className="eyebrow">A GOOD THING STARTS HERE</div><h1>{t.createTitle}<span className="heading-period">.</span></h1><p className="muted">Share your occasion, set a clear goal, and invite your people in.</p>
       {!user ? <div className="verification-callout"><b>Sign in first</b><p>Create an organizer account and agree to Umoja rules to save your fundraiser.</p><button className="button button-green" onClick={() => navigate("/signup")}>{t.register}<span>↗</span></button></div> :
@@ -518,7 +531,7 @@ function App() {
           <label>{t.recipient}<input name="recipientName" required minLength={2} maxLength={120} placeholder="Person, family or group" /></label>
           <div className="form-section-label"><span>03</span> SHARE WITH YOUR COMMUNITY</div>
           <fieldset><legend>{t.visibility}</legend><label className="radio-line"><input type="radio" name="access" value="public" defaultChecked />{t.public}</label><label className="radio-line"><input type="radio" name="access" value="unlisted" />{t.unlisted}</label></fieldset>
-          <div className="verification-callout"><span className="callout-symbol">i</span><p>Campaigns are saved as drafts. Verify both your email and phone number in My account before publishing.</p></div>
+          <div className="verification-callout"><span className="callout-symbol">i</span><p>{requirePhoneVerification ? "Campaigns are saved as drafts. Verify both your email and phone number in My account before publishing." : "Campaigns are saved as drafts. Verify your email address in My account before publishing."}</p></div>
           <button className="button button-green full-width" disabled={busy}>{busy ? "Saving…" : t.saveDraft}<span>↗</span></button>
         </form>}
     </main>}
@@ -684,18 +697,30 @@ function CampaignCard({ campaign, index, locale, t, onOpen }: { campaign: Campai
 function Dashboard({ user, locale, onCreate, onOpen, onVerifyOtp, onNotice }: { user: User; locale: Locale; t: typeof copy.en; onCreate: () => void; onOpen: (id: string) => void; onVerifyOtp: () => void; onNotice: (message: string, isError?: boolean) => void }) {
   const [items, setItems] = useState<Campaign[]>([]);
   const [verified, setVerified] = useState(false);
+  const [requirePhone, setRequirePhone] = useState(true);
   const [loading, setLoading] = useState(true);
-  useEffect(() => { api<{ campaigns: Campaign[]; verified: boolean }>("/api/dashboard/campaigns").then((r) => { setItems(r.campaigns); setVerified(r.verified); }).catch((e) => onNotice(e.message, true)).finally(() => setLoading(false)); }, []);
+  useEffect(() => {
+    api<{ campaigns: Campaign[]; verified: boolean; requirePhoneVerification?: boolean }>("/api/dashboard/campaigns")
+      .then((r) => {
+        setItems(r.campaigns);
+        setVerified(r.verified);
+        if (r.requirePhoneVerification !== undefined) setRequirePhone(r.requirePhoneVerification);
+      })
+      .catch((e) => onNotice(e.message, true))
+      .finally(() => setLoading(false));
+  }, []);
   return <div className="dashboard-body">
     {!verified && (
       <div className="verification-callout dashboard-guest-callout">
         <span className="callout-symbol">!</span>
         <p>
-          {!user.emailVerified && !user.phoneVerified
-            ? "Verify both your email OTP and phone SMS OTP in My account before publishing."
-            : !user.emailVerified
-              ? "Phone verified. Verify your email via 6-digit OTP to enable publishing."
-              : "Email verified. Verify your phone number via 6-digit SMS OTP to enable publishing."}
+          {!requirePhone
+            ? "Verify your email via 6-digit OTP in My account before publishing."
+            : !user.emailVerified && !user.phoneVerified
+              ? "Verify both your email OTP and phone SMS OTP in My account before publishing."
+              : !user.emailVerified
+                ? "Phone verified. Verify your email via 6-digit OTP to enable publishing."
+                : "Email verified. Verify your phone number via 6-digit SMS OTP to enable publishing."}
         </p>
         <button className="button button-outline" onClick={onVerifyOtp}>Verify on My account</button>
       </div>
@@ -707,9 +732,9 @@ function Dashboard({ user, locale, onCreate, onOpen, onVerifyOtp, onNotice }: { 
 }
 
 function MyAccountPage({
-  user, devOtpPreview, onDevOtpPreview, devPhoneOtpPreview, onDevPhoneOtpPreview, t, onNavigate, onUserUpdated, onLogout, onNotice,
+  user, requirePhoneVerification, devOtpPreview, onDevOtpPreview, devPhoneOtpPreview, onDevPhoneOtpPreview, t, onNavigate, onUserUpdated, onLogout, onNotice,
 }: {
-  user: User | null; devOtpPreview: string; onDevOtpPreview: (code: string) => void;
+  user: User | null; requirePhoneVerification: boolean; devOtpPreview: string; onDevOtpPreview: (code: string) => void;
   devPhoneOtpPreview: string; onDevPhoneOtpPreview: (code: string) => void;
   t: typeof copy.en; onNavigate: (to: string) => void;
   onUserUpdated: (user: User) => void; onLogout: () => Promise<void>; onNotice: (message: string, isError?: boolean) => void;
@@ -884,7 +909,11 @@ function MyAccountPage({
     {!user.phoneVerified && (
       <section className="create-form otp-box" aria-label="Phone OTP verification">
         <div className="form-section-label"><span>SMS</span> VERIFY YOUR PHONE NUMBER {user.phone ? `(${user.phone})` : ""}</div>
-        <p className="muted">Enter your Kenyan or international mobile number (<code>0712…</code> or <code>+254…</code>), send a 6-digit SMS code, and confirm it below.</p>
+        <p className="muted">
+          {requirePhoneVerification
+            ? <>Enter your Kenyan or international mobile number (<code>0712…</code> or <code>+254…</code>), send a 6-digit SMS code, and confirm it below.</>
+            : <>Optional while full Kenyan bulk Sender ID SMS awaits business registration — verifying your <b>Email OTP</b> above already lets you publish fundraisers.</>}
+        </p>
         <div className="otp-form-row" style={{ marginBottom: 12 }}>
           <input
             type="tel"

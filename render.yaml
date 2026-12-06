@@ -27,6 +27,8 @@ services:
         sync: false
       - key: BREVO_API_KEY
         sync: false
+      - key: REQUIRE_PHONE_VERIFICATION
+        value: "false"
       - key: PHONE_OTP_PROVIDER
         value: auto
       - key: MOBILESASA_API_KEY
