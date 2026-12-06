@@ -103,24 +103,63 @@ export async function sendOtpEmail(toEmail: string, code: string): Promise<OtpSe
   return { delivered: true, mode: "dev-preview", devCode: code };
 }
 
-/** Sends a 6-digit phone OTP via Africa's Talking SMS, Twilio SMS/WhatsApp, or local dev preview outside production. */
+type ResolvedPhoneProvider = "mobilesasa" | "africastalking" | "twilio-verify" | "twilio" | "unconfigured";
+
+function resolvePhoneProvider(): ResolvedPhoneProvider {
+  const mobileSasaReady = Boolean(process.env.MOBILESASA_API_KEY?.trim());
+  const atReady = Boolean(process.env.AFRICASTALKING_API_KEY?.trim() && process.env.AFRICASTALKING_USERNAME?.trim());
+  const twilioSid = Boolean(process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim());
+  const twilioVerifyReady = Boolean(twilioSid && process.env.TWILIO_VERIFY_SERVICE_SID?.trim());
+  const twilioMsgReady = Boolean(twilioSid && process.env.TWILIO_FROM_NUMBER?.trim());
+
+  const preferred = (process.env.PHONE_OTP_PROVIDER || "auto").trim().toLowerCase();
+  if (preferred === "twilio" || preferred === "twilio-verify") {
+    if (preferred === "twilio-verify" && twilioVerifyReady) return "twilio-verify";
+    if (preferred === "twilio" && twilioMsgReady) return "twilio";
+    if (twilioVerifyReady) return "twilio-verify";
+    if (twilioMsgReady) return "twilio";
+    return "unconfigured";
+  }
+  if (preferred === "mobilesasa") return mobileSasaReady ? "mobilesasa" : "unconfigured";
+  if (preferred === "africastalking") return atReady ? "africastalking" : "unconfigured";
+
+  if (mobileSasaReady) return "mobilesasa";
+  if (atReady) return "africastalking";
+  if (twilioVerifyReady) return "twilio-verify";
+  if (twilioMsgReady) return "twilio";
+  return "unconfigured";
+}
+
+function formatTwilioError(status: number, errBody: { code?: number; message?: string }, isVerify: boolean): Error {
+  if (errBody.code === 21408) {
+    return new Error("Twilio Kenya (+254) SMS geo-permission is not enabled yet. Enable Kenya in Twilio Console -> Messaging -> Geo Permissions.");
+  }
+  if (errBody.code === 21608 || (isVerify && errBody.code === 60200)) {
+    return new Error(
+      isVerify && errBody.message
+        ? `Twilio Verify error: ${errBody.message}`
+        : "Twilio Free Trial can only send to verified numbers. Verify your phone number under Twilio Console -> Verified Caller IDs.",
+    );
+  }
+  const prefix = isVerify ? "Twilio Verify" : "Twilio";
+  return new Error(errBody.message ? `${prefix} error (${status}): ${errBody.message}` : `${prefix} delivery failed (${status}).`);
+}
+
+/** Sends a 6-digit phone OTP via the active provider (MobileSasa, Africa's Talking, Twilio Verify, or Twilio SMS/WhatsApp). */
 export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<OtpSendResult> {
   const message = `Your Umoja 6-digit verification code is ${code}. Expires in 10 minutes. Never share this code.`;
+  const provider = resolvePhoneProvider();
 
-  const mobileSasaKey = process.env.MOBILESASA_API_KEY?.trim();
-  const mobileSasaSenderId = process.env.MOBILESASA_SENDER_ID?.trim() || "MOBILESASA";
-  if (mobileSasaKey) {
+  if (provider === "mobilesasa") {
+    const mobileSasaKey = process.env.MOBILESASA_API_KEY!.trim();
+    const mobileSasaSenderId = process.env.MOBILESASA_SENDER_ID?.trim() || "MOBILESASA";
     const response = await fetch("https://api.mobilesasa.com/v1/send/message", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${mobileSasaKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        senderID: mobileSasaSenderId,
-        phone: toPhoneE164,
-        message,
-      }),
+      body: JSON.stringify({ senderID: mobileSasaSenderId, phone: toPhoneE164, message }),
       signal: AbortSignal.timeout(8000),
     });
     const body = (await response.json().catch(() => ({}))) as { status?: boolean; message?: string };
@@ -130,10 +169,10 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
     return { delivered: true, mode: "mobilesasa" };
   }
 
-  const atApiKey = process.env.AFRICASTALKING_API_KEY?.trim();
-  const atUsername = process.env.AFRICASTALKING_USERNAME?.trim();
-  const atSenderId = process.env.AFRICASTALKING_SENDER_ID?.trim();
-  if (atApiKey && atUsername) {
+  if (provider === "africastalking") {
+    const atApiKey = process.env.AFRICASTALKING_API_KEY!.trim();
+    const atUsername = process.env.AFRICASTALKING_USERNAME!.trim();
+    const atSenderId = process.env.AFRICASTALKING_SENDER_ID?.trim();
     const endpoint = atUsername === "sandbox"
       ? "https://api.sandbox.africastalking.com/version1/messaging"
       : "https://api.africastalking.com/version1/messaging";
@@ -154,12 +193,10 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
     return { delivered: true, mode: "africastalking" };
   }
 
-  const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();
-  const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
-  const twilioVerifySid = process.env.TWILIO_VERIFY_SERVICE_SID?.trim();
-  const twilioFrom = process.env.TWILIO_FROM_NUMBER?.trim();
-
-  if (twilioSid && twilioToken && twilioVerifySid) {
+  if (provider === "twilio-verify") {
+    const twilioSid = process.env.TWILIO_ACCOUNT_SID!.trim();
+    const twilioToken = process.env.TWILIO_AUTH_TOKEN!.trim();
+    const twilioVerifySid = process.env.TWILIO_VERIFY_SERVICE_SID!.trim();
     const basic = Buffer.from(`${twilioSid}:${twilioToken}`).toString("base64");
     const params = new URLSearchParams({ To: toPhoneE164, Channel: "sms" });
     const response = await fetch(`https://verify.twilio.com/v2/Services/${encodeURIComponent(twilioVerifySid)}/Verifications`, {
@@ -173,18 +210,15 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
     });
     if (!response.ok) {
       const errBody = (await response.json().catch(() => ({}))) as { code?: number; message?: string };
-      if (errBody.code === 21408) {
-        throw new Error("Twilio Kenya (+254) SMS geo-permission is not enabled yet. Enable Kenya in Twilio Console -> Messaging -> Geo Permissions.");
-      }
-      if (errBody.code === 21608 || errBody.code === 60200) {
-        throw new Error(errBody.message ? `Twilio Verify error: ${errBody.message}` : "Twilio Free Trial Verify requires your phone number to be added under Verified Caller IDs.");
-      }
-      throw new Error(errBody.message ? `Twilio Verify error (${response.status}): ${errBody.message}` : `Twilio Verify failed (${response.status}).`);
+      throw formatTwilioError(response.status, errBody, true);
     }
     return { delivered: true, mode: "twilio-verify" };
   }
 
-  if (twilioSid && twilioToken && twilioFrom) {
+  if (provider === "twilio") {
+    const twilioSid = process.env.TWILIO_ACCOUNT_SID!.trim();
+    const twilioToken = process.env.TWILIO_AUTH_TOKEN!.trim();
+    const twilioFrom = process.env.TWILIO_FROM_NUMBER!.trim();
     const isWhatsApp = twilioFrom.startsWith("whatsapp:");
     const recipient = isWhatsApp ? `whatsapp:${toPhoneE164}` : toPhoneE164;
     const params = new URLSearchParams({ From: twilioFrom, To: recipient, Body: message });
@@ -200,13 +234,7 @@ export async function sendPhoneOtp(toPhoneE164: string, code: string): Promise<O
     });
     if (!response.ok) {
       const errBody = (await response.json().catch(() => ({}))) as { code?: number; message?: string };
-      if (errBody.code === 21408) {
-        throw new Error("Twilio Kenya (+254) SMS geo-permission is not enabled yet. Enable Kenya in Twilio Console -> Messaging -> Geo Permissions.");
-      }
-      if (errBody.code === 21608) {
-        throw new Error("Twilio Free Trial can only SMS verified numbers. Verify your phone number under Twilio Console -> Verified Caller IDs.");
-      }
-      throw new Error(errBody.message ? `Twilio error (${response.status}): ${errBody.message}` : `Twilio verification delivery failed (${response.status}).`);
+      throw formatTwilioError(response.status, errBody, false);
     }
     return { delivered: true, mode: "twilio" };
   }
@@ -245,26 +273,12 @@ export function otpDeliveryStatus() {
   const brevoReady = Boolean(process.env.BREVO_API_KEY?.trim());
   const smtpReady = Boolean(process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim());
   const emailProvider = brevoReady ? "brevo" : smtpReady ? "smtp" : "unconfigured";
-
-  const mobileSasaReady = Boolean(process.env.MOBILESASA_API_KEY?.trim());
-  const atReady = Boolean(process.env.AFRICASTALKING_API_KEY?.trim() && process.env.AFRICASTALKING_USERNAME?.trim());
-  const twilioSid = Boolean(process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim());
-  const twilioVerifyReady = Boolean(twilioSid && process.env.TWILIO_VERIFY_SERVICE_SID?.trim());
-  const twilioMsgReady = Boolean(twilioSid && process.env.TWILIO_FROM_NUMBER?.trim());
-  const phoneProvider = mobileSasaReady
-    ? "mobilesasa"
-    : atReady
-      ? "africastalking"
-      : twilioVerifyReady
-        ? "twilio-verify"
-        : twilioMsgReady
-          ? "twilio"
-          : "unconfigured";
+  const phoneProvider = resolvePhoneProvider();
 
   return {
     emailSmtpConfigured: emailProvider !== "unconfigured",
     emailProvider: emailProvider as "brevo" | "smtp" | "unconfigured",
     phoneSmsConfigured: phoneProvider !== "unconfigured",
-    phoneProvider: phoneProvider as "mobilesasa" | "africastalking" | "twilio-verify" | "twilio" | "unconfigured",
+    phoneProvider,
   };
 }

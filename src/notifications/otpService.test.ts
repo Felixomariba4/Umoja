@@ -135,5 +135,16 @@ describe("Kenyan phone normalization and SMS OTP delivery", () => {
       return new Response(JSON.stringify({ status: true, responseCode: "0200", message: "Accepted" }), { status: 200 });
     }));
     expect(await sendPhoneOtp("+254746144228", "654321")).toEqual({ delivered: true, mode: "mobilesasa" });
+
+    process.env.PHONE_OTP_PROVIDER = "twilio";
+    process.env.TWILIO_FROM_NUMBER = "whatsapp:+14155238886";
+    delete process.env.TWILIO_VERIFY_SERVICE_SID;
+    expect(otpDeliveryStatus().phoneProvider).toBe("twilio");
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toContain("/Messages.json");
+      expect(String(init?.body)).toContain("To=whatsapp%3A%2B254746144228");
+      return new Response(JSON.stringify({ sid: "SM_1" }), { status: 201 });
+    }));
+    expect(await sendPhoneOtp("+254746144228", "654321")).toEqual({ delivered: true, mode: "twilio" });
   });
 });
