@@ -370,7 +370,7 @@ function App() {
     {screen === "dashboard" && <main className="content-page">
       <div className="page-heading vow-hero-band">
         <div>
-          <div className="eyebrow"><span className="eyebrow-dot"></span>UMOJA · WHERE CELEBRATIONS CONNECT</div>
+          <div className="eyebrow"><span className="eyebrow-dot"></span>UMoja</div>
           <h1>{t.dashboard} <em>&amp; Celebrations.</em></h1>
           <p className="muted">{user ? `Karibu, ${user.name}. Manage your fundraisers and explore community stories across Kenya.` : "Receive love and support from family, friends and community across Kenya — every celebration in one dignified space."}</p>
         </div>
@@ -1425,7 +1425,7 @@ function CampaignDetail({ campaign, viewer, providers, defaultAnonymous, locale,
     {campaign.status !== "published" && <div className="verification-callout"><span className="callout-symbol">i</span><p>This fundraiser is <b>{campaign.status}</b> and is not visible to contributors. Verify organizer email and phone before publishing.</p></div>}
     <div className="detail-layout">
       <div className="detail-main">
-        <div className="detail-cover" style={campaign.coverImage ? { backgroundImage: `url("${campaign.coverImage}")` } : undefined}>{!campaign.coverImage && <img className="card-cover-photo" src={getCategoryInfo(campaign.category, locale).image} alt={categoryLabel} />}<span className="detail-cover-scrim" aria-hidden="true" /><span className="category-tag">{categoryLabel}</span><span className="detail-cover-caption">WHERE CELEBRATIONS CONNECT</span></div>
+        <div className="detail-cover" style={campaign.coverImage ? { backgroundImage: `url("${campaign.coverImage}")` } : undefined}>{!campaign.coverImage && <img className="card-cover-photo" src={getCategoryInfo(campaign.category, locale).image} alt={categoryLabel} />}<span className="detail-cover-scrim" aria-hidden="true" /><span className="category-tag">{categoryLabel}</span><span className="detail-cover-caption">UMoja</span></div>
         <div className="organizer-line detail-organizer"><span className="organizer-dot" aria-hidden="true">✳</span><span>{isOrganizer ? <>Private beneficiary: <b>{campaign.recipientName}</b></> : t.privateBeneficiary}</span></div>
         <h1>{campaign.title}</h1><p className="detail-subtitle">{categoryLabel}{campaign.eventDate ? ` · ${dateLabel(campaign.eventDate)}` : ""}{campaign.eventLocation ? ` · ${campaign.eventLocation}` : ""}</p>
         {isOrganizer && <div className="campaign-manage-actions"><button className="button button-outline" onClick={() => setEditMode(!editMode)}>{editMode ? "Cancel editing" : "Edit fundraiser"}</button>{campaign.status === "draft" && <button className="button button-green" onClick={() => void publishCampaign()}>Publish fundraiser ↗</button>}</div>}
